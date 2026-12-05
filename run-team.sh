@@ -265,7 +265,23 @@ Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, and ./QA_REPORT.md (if present). Im
 run_agent() {
   local log_file="$1"
   local prompt_text="$2"
-  "$AGENT_CMD" -p "$prompt_text" 2>&1 | tee "$log_file"
+  local agent_base
+  agent_base="$(basename "$AGENT_CMD")"
+  agent_base="${agent_base,,}"
+  case "$agent_base" in
+    agy|claude)
+      "$AGENT_CMD" --dangerously-skip-permissions -p "$prompt_text" 2>&1 | tee "$log_file"
+      ;;
+    gemini)
+      "$AGENT_CMD" --yolo -p "$prompt_text" 2>&1 | tee "$log_file"
+      ;;
+    codex)
+      "$AGENT_CMD" --full-auto "$prompt_text" 2>&1 | tee "$log_file"
+      ;;
+    *)
+      "$AGENT_CMD" -p "$prompt_text" 2>&1 | tee "$log_file"
+      ;;
+  esac
   local rc="${PIPESTATUS[0]}"
   if [[ "$rc" -ne 0 ]]; then
     return "$rc"

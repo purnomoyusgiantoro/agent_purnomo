@@ -195,6 +195,42 @@ class RunTeamUnitTests(unittest.TestCase):
         self.assertEqual(cmd_stdin, ["/usr/bin/claude", "--dangerously-skip-permissions", "-p"])
         self.assertEqual(stdin_data2, "long prompt")
 
+        cmd_agy, stdin_agy = run_team.build_agent_command("agy", "C:\\bin\\agy.EXE", "hello", "arg", "")
+        self.assertEqual(cmd_agy, ["C:\\bin\\agy.EXE", "--dangerously-skip-permissions", "-p", "hello"])
+        self.assertIsNone(stdin_agy)
+
+        cmd_agy_stdin, stdin_agy2 = run_team.build_agent_command("agy", "C:\\bin\\agy.EXE", "hello", "stdin", "")
+        self.assertEqual(cmd_agy_stdin, ["C:\\bin\\agy.EXE", "--dangerously-skip-permissions", "-p"])
+        self.assertEqual(stdin_agy2, "hello")
+
+        cmd_agy_dedup, _ = run_team.build_agent_command(
+            "agy", "C:\\bin\\agy.EXE", "hello", "arg", "--dangerously-skip-permissions --model flash"
+        )
+        self.assertEqual(cmd_agy_dedup, ["C:\\bin\\agy.EXE", "--dangerously-skip-permissions", "--model", "flash", "-p", "hello"])
+
+        cmd_gem, stdin_gem = run_team.build_agent_command("gemini", "/usr/bin/gemini", "hello", "arg", "")
+        self.assertEqual(cmd_gem, ["/usr/bin/gemini", "--yolo", "-p", "hello"])
+        self.assertIsNone(stdin_gem)
+
+        cmd_gem_stdin, stdin_gem2 = run_team.build_agent_command("gemini", "/usr/bin/gemini", "hello", "stdin", "")
+        self.assertEqual(cmd_gem_stdin, ["/usr/bin/gemini", "--yolo", "-p", ""])
+        self.assertEqual(stdin_gem2, "hello")
+
+        if os.name == "nt":
+            cmd_gem_win, stdin_gem_win = run_team.build_agent_command(
+                "gemini", "C:\\npm\\gemini.CMD", "line1\nline2", "auto", ""
+            )
+            self.assertEqual(cmd_gem_win, ["C:\\npm\\gemini.CMD", "--yolo", "-p", ""])
+            self.assertEqual(stdin_gem_win, "line1\nline2")
+
+        cmd_codex, stdin_codex = run_team.build_agent_command("codex", "/usr/bin/codex", "hello", "auto", "")
+        self.assertEqual(cmd_codex, ["/usr/bin/codex", "--full-auto"])
+        self.assertEqual(stdin_codex, "hello")
+
+        cmd_mock, stdin_mock = run_team.build_agent_command("mock-agy", "/tmp/mock-agy.cmd", "hello", "arg", "")
+        self.assertEqual(cmd_mock, ["/tmp/mock-agy.cmd", "-p", "hello"])
+        self.assertIsNone(stdin_mock)
+
     def test_backlog_completion_gate_downgrades_false_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             qa = Path(tmp) / "QA_REPORT.md"

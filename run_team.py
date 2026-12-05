@@ -47,10 +47,26 @@ DEFAULT_GITIGNORE_ENTRIES = [
 ]
 
 AGENT_ADAPTERS: dict[str, dict[str, object]] = {
-    "agy": {"extra_args": [], "prompt_flag": "-p"},
-    "gemini": {"extra_args": [], "prompt_flag": "-p"},
-    "claude": {"extra_args": ["--dangerously-skip-permissions"], "prompt_flag": "-p"},
-    "codex": {"extra_args": ["--full-auto"], "prompt_flag": ""},
+    "agy": {
+        "extra_args": ["--dangerously-skip-permissions"],
+        "prompt_flag": "-p",
+        "stdin_args": ["-p"],
+    },
+    "gemini": {
+        "extra_args": ["--yolo"],
+        "prompt_flag": "-p",
+        "stdin_args": ["-p", ""],
+    },
+    "claude": {
+        "extra_args": ["--dangerously-skip-permissions"],
+        "prompt_flag": "-p",
+        "stdin_args": ["-p"],
+    },
+    "codex": {
+        "extra_args": ["--full-auto"],
+        "prompt_flag": "",
+        "stdin_args": [],
+    },
 }
 
 SENSITIVE_ENV_EXACT = {
@@ -267,11 +283,12 @@ def build_agent_command(
 ) -> tuple[list[str], str | None]:
     """Build CLI command list and optional stdin payload using adapter rules."""
     adapter_key = Path(agent_cmd).stem.lower()
-    adapter = AGENT_ADAPTERS.get(adapter_key, {"extra_args": [], "prompt_flag": "-p"})
+    adapter = AGENT_ADAPTERS.get(adapter_key, {"extra_args": [], "prompt_flag": "-p", "stdin_args": []})
     adapter_args = list(adapter["extra_args"])  # type: ignore[arg-type]
     prompt_flag = str(adapter["prompt_flag"])
+    stdin_args = list(adapter.get("stdin_args", []))  # type: ignore[arg-type]
     user_args = shlex.split(extra_args_str) if extra_args_str.strip() else []
-    merged_args = adapter_args + user_args
+    merged_args = [arg for arg in adapter_args if arg not in user_args] + user_args
 
     effective_mode = prompt_mode
     if effective_mode == "auto":
@@ -283,8 +300,8 @@ def build_agent_command(
 
     cmd = [resolved_executable, *merged_args]
     if effective_mode == "stdin":
-        if adapter_key == "claude" and "-p" not in merged_args:
-            cmd.append("-p")
+        if stdin_args and not any(flag in merged_args for flag in ("-p", "--print", "--prompt")):
+            cmd.extend(stdin_args)
         return cmd, prompt
 
     if prompt_flag:

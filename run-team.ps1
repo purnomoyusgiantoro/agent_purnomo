@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [string]$Idea = "",
@@ -239,13 +239,32 @@ try {
             }
         }
 
+        $adapterKey = [System.IO.Path]::GetFileNameWithoutExtension($AgentCmd).ToLowerInvariant()
+        $adapterArgs = switch ($adapterKey) {
+            "agy"    { @("--dangerously-skip-permissions") }
+            "claude" { @("--dangerously-skip-permissions") }
+            "gemini" { @("--yolo") }
+            "codex"  { @("--full-auto") }
+            default  { @() }
+        }
+
         $prevPref = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
             if ($effectiveMode -eq "stdin") {
-                $PromptText | & $resolvedCmd.Source -p 2>&1 | Tee-Object -FilePath $LogFile
+                if ($adapterKey -eq "gemini") {
+                    $PromptText | & $resolvedCmd.Source @adapterArgs -p "" 2>&1 | Tee-Object -FilePath $LogFile
+                } elseif ($adapterKey -eq "codex") {
+                    $PromptText | & $resolvedCmd.Source @adapterArgs 2>&1 | Tee-Object -FilePath $LogFile
+                } else {
+                    $PromptText | & $resolvedCmd.Source @adapterArgs -p 2>&1 | Tee-Object -FilePath $LogFile
+                }
             } else {
-                & $resolvedCmd.Source -p $PromptText 2>&1 | Tee-Object -FilePath $LogFile
+                if ($adapterKey -eq "codex") {
+                    & $resolvedCmd.Source @adapterArgs $PromptText 2>&1 | Tee-Object -FilePath $LogFile
+                } else {
+                    & $resolvedCmd.Source @adapterArgs -p $PromptText 2>&1 | Tee-Object -FilePath $LogFile
+                }
             }
             $exitCode = $LASTEXITCODE
         } finally {
