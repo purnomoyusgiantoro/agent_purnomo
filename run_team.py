@@ -50,7 +50,7 @@ AGENT_ADAPTERS: dict[str, dict[str, object]] = {
     "agy": {
         "extra_args": ["--dangerously-skip-permissions"],
         "prompt_flag": "-p",
-        "stdin_args": ["-p"],
+        "stdin_args": [],
     },
     "gemini": {
         "extra_args": ["--yolo"],
@@ -101,6 +101,10 @@ class SpecSnapshot:
     design_bytes: bytes | None
     design_sha256: str | None
     tasks_criteria: tuple[tuple[str, str], ...]
+    mockup_bytes: bytes | None = None
+    mockup_sha256: str | None = None
+    style_ref_bytes: bytes | None = None
+    style_ref_sha256: str | None = None
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -169,18 +173,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Strip unrelated host credential env vars (GITHUB_TOKEN, AWS_*, etc.) from child agent processes.",
     )
     parser.add_argument(
+        "--brainstorm-file",
+        default="",
+        help="Optional path to Stage 0 BRAINSTORM_SUMMARY.md (copied into workspace ./BRAINSTORM_SUMMARY.md).",
+    )
+    parser.add_argument(
+        "--style-ref",
+        default="",
+        help="Optional path to first reference image or style-spec markdown (.md -> ./design/STYLE_REFERENCE.md, image -> ./design/reference-image<ext>).",
+    )
+    parser.add_argument(
+        "--pause-after-design",
+        action="store_true",
+        help="Stop cleanly after Phase 2 (FigCraft mockup + DESIGN_SPEC.md) for user approval before Phase 3 coding.",
+    )
+    parser.add_argument(
         "--no-git",
         action="store_true",
         help="Disable automatic Git initialization and phase checkpoint commits.",
     )
     args = parser.parse_args(argv)
     args.resolved_idea = (args.idea_flag or args.idea).strip()
+    args.resolved_brainstorm_file = args.brainstorm_file.strip()
+    args.resolved_style_ref = args.style_ref.strip()
     if args.max_retries < 1:
         parser.error("--max-retries must be >= 1")
     if args.timeout < 1:
         parser.error("--timeout must be >= 1")
-    if args.resume_from == "phase1" and not args.resolved_idea:
-        parser.error("A project idea is required when starting from phase1.")
+    if args.resume_from == "phase1" and not args.resolved_idea and not args.resolved_brainstorm_file:
+        parser.error("A project idea or --brainstorm-file is required when starting from phase1.")
     return args
 
 
@@ -201,7 +222,7 @@ def bootstrap_target_dir(target_dir: Path, template_root: Path) -> None:
     src_agent = template_root / ".agent"
     dst_agent = target_dir / ".agent"
 
-    for subdir in ("roles", "workflows"):
+    for subdir in ("roles", "workflows", "prompts"):
         src_sub = src_agent / subdir
         if src_sub.is_dir():
             dst_sub = dst_agent / subdir
@@ -359,6 +380,8 @@ def capture_spec_snapshot(
     prd_path: Path = Path("PRD.md"),
     design_path: Path = Path("DESIGN_SPEC.md"),
     tasks_path: Path = Path("TASKS.md"),
+    mockup_path: Path = Path("design/mockup.figcraft"),
+    style_ref_path: Path = Path("design/STYLE_REFERENCE.md"),
 ) -> SpecSnapshot:
     """Capture cryptographic hashes of specs and frozen acceptance criteria before Phase 3."""
     prd_bytes = prd_path.read_bytes()
@@ -370,6 +393,18 @@ def capture_spec_snapshot(
         design_bytes = design_path.read_bytes()
         design_sha = hashlib.sha256(design_bytes).hexdigest()
 
+    mockup_bytes: bytes | None = None
+    mockup_sha: str | None = None
+    if mockup_path.is_file():
+        mockup_bytes = mockup_path.read_bytes()
+        mockup_sha = hashlib.sha256(mockup_bytes).hexdigest()
+
+    style_ref_bytes: bytes | None = None
+    style_ref_sha: str | None = None
+    if style_ref_path.is_file():
+        style_ref_bytes = style_ref_path.read_bytes()
+        style_ref_sha = hashlib.sha256(style_ref_bytes).hexdigest()
+
     criteria = tuple(extract_all_criteria(tasks_path))
     return SpecSnapshot(
         prd_bytes=prd_bytes,
@@ -377,6 +412,10 @@ def capture_spec_snapshot(
         design_bytes=design_bytes,
         design_sha256=design_sha,
         tasks_criteria=criteria,
+        mockup_bytes=mockup_bytes,
+        mockup_sha256=mockup_sha,
+        style_ref_bytes=style_ref_bytes,
+        style_ref_sha256=style_ref_sha,
     )
 
 
@@ -385,6 +424,8 @@ def enforce_spec_integrity(
     prd_path: Path = Path("PRD.md"),
     design_path: Path = Path("DESIGN_SPEC.md"),
     tasks_path: Path = Path("TASKS.md"),
+    mockup_path: Path = Path("design/mockup.figcraft"),
+    style_ref_path: Path = Path("design/STYLE_REFERENCE.md"),
 ) -> list[str]:
     """Restore tampered specs and re-insert any deleted acceptance criteria as unchecked."""
     warnings: list[str] = []
@@ -399,6 +440,20 @@ def enforce_spec_integrity(
         if current_design_sha != snapshot.design_sha256:
             design_path.write_bytes(snapshot.design_bytes)
             warnings.append("Restored tampered DESIGN_SPEC.md to frozen Phase-2 snapshot.")
+
+    if snapshot.style_ref_bytes is not None and snapshot.style_ref_sha256 is not None:
+        current_style_sha = hashlib.sha256(style_ref_path.read_bytes()).hexdigest() if style_ref_path.is_file() else ""
+        if current_style_sha != snapshot.style_ref_sha256:
+            style_ref_path.parent.mkdir(parents=True, exist_ok=True)
+            style_ref_path.write_bytes(snapshot.style_ref_bytes)
+            warnings.append("Restored tampered design/STYLE_REFERENCE.md to frozen Phase-2 snapshot.")
+
+    if snapshot.mockup_bytes is not None and snapshot.mockup_sha256 is not None:
+        current_mockup_sha = hashlib.sha256(mockup_path.read_bytes()).hexdigest() if mockup_path.is_file() else ""
+        if current_mockup_sha != snapshot.mockup_sha256:
+            mockup_path.parent.mkdir(parents=True, exist_ok=True)
+            mockup_path.write_bytes(snapshot.mockup_bytes)
+            warnings.append("Restored tampered design/mockup.figcraft to frozen Phase-2 snapshot.")
 
     if snapshot.tasks_criteria:
         current_set = set(extract_all_criteria(tasks_path))
@@ -449,6 +504,44 @@ def extract_qa_defects(qa_path: Path) -> list[str]:
     return defects[:40]
 
 
+def stage_input_artifacts(brainstorm_file: str = "", style_ref: str = "") -> list[Path]:
+    """Stage optional --brainstorm-file and --style-ref artifacts into the active workspace."""
+    staged: list[Path] = []
+    if brainstorm_file:
+        src = Path(brainstorm_file)
+        if not src.is_file():
+            raise SystemExit(f"FATAL: --brainstorm-file not found: {src}")
+        dst = Path("BRAINSTORM_SUMMARY.md")
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
+        staged.append(dst)
+
+    if style_ref:
+        src = Path(style_ref)
+        if not src.is_file():
+            raise SystemExit(f"FATAL: --style-ref not found: {src}")
+        design_dir = Path("design")
+        design_dir.mkdir(parents=True, exist_ok=True)
+        if src.suffix.lower() == ".md":
+            dst = design_dir / "STYLE_REFERENCE.md"
+        else:
+            ext = src.suffix.lower() or ".png"
+            dst = design_dir / f"reference-image{ext}"
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
+        staged.append(dst)
+    return staged
+
+
+def find_reference_image(design_dir: Path = Path("design")) -> Path | None:
+    if not design_dir.is_dir():
+        return None
+    for candidate in sorted(design_dir.glob("reference-image.*")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def build_programmer_prompt(
     role_text: str,
     iteration: int,
@@ -457,9 +550,11 @@ def build_programmer_prompt(
 ) -> str:
     base = (
         f"{role_text}\n\n"
-        "Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, and ./QA_REPORT.md (if present). "
-        "Implement pending tasks or fix logged bugs, update verified checkboxes in ./TASKS.md, "
-        "and verify build/typecheck in terminal."
+        "Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), "
+        "./design/mockup.figcraft / ./design/mockup-preview.png (if present), "
+        "and ./QA_REPORT.md (if present). "
+        "Implement pending tasks or fix logged bugs, match the style tokens and FigCraft mockup faithfully "
+        "without modifying them, update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
     )
     if iteration <= 1 and not qa_path.is_file():
         return base
@@ -649,6 +744,15 @@ def print_summary(passed: bool, iterations_run: int) -> None:
         p = Path(artifact)
         status = f"{p.stat().st_size} bytes" if p.is_file() else "MISSING"
         print(f"  - {artifact}: {status}")
+    for optional_artifact in (
+        "BRAINSTORM_SUMMARY.md",
+        "design/STYLE_REFERENCE.md",
+        "design/mockup.figcraft",
+        "design/mockup-preview.png",
+    ):
+        p = Path(optional_artifact)
+        status = f"{p.stat().st_size} bytes" if p.is_file() else "(optional/skipped)"
+        print(f"  - {optional_artifact}: {status}")
     unfinished = extract_unchecked_tasks(Path("TASKS.md"))
     print(f"Unchecked Tasks: {len(unfinished)}")
     print(f"Logs Directory: {LOG_DIR}")
@@ -657,10 +761,25 @@ def print_summary(passed: bool, iterations_run: int) -> None:
 def execute_pipeline(args: argparse.Namespace) -> int:
     resolved_exec = ensure_prerequisites(args.agent)
     enable_git = not args.no_git
+    stage_input_artifacts(
+        brainstorm_file=getattr(args, "resolved_brainstorm_file", ""),
+        style_ref=getattr(args, "resolved_style_ref", ""),
+    )
+
+    brainstorm_exists = Path("BRAINSTORM_SUMMARY.md").is_file()
+    style_ref_exists = Path("design/STYLE_REFERENCE.md").is_file()
+    ref_image_path = find_reference_image()
 
     if args.resume_from == "phase1":
         print("=== [PHASE 1] Project Manager -> PRD.md & TASKS.md ===")
-        pm_prompt = f"{ROLE_FILES['pm'].read_text(encoding='utf-8')}\n\nUSER REQUEST:\n{args.resolved_idea}"
+        context_notes: list[str] = []
+        if brainstorm_exists:
+            context_notes.append("Read approved Stage 0 decisions from ./BRAINSTORM_SUMMARY.md first.")
+        if style_ref_exists:
+            context_notes.append("Align UI scope and tone notes with ./design/STYLE_REFERENCE.md.")
+        extra_context = ("\n\n" + "\n".join(context_notes)) if context_notes else ""
+        idea_body = args.resolved_idea or "(Follow the approved specification in ./BRAINSTORM_SUMMARY.md)"
+        pm_prompt = f"{ROLE_FILES['pm'].read_text(encoding='utf-8')}{extra_context}\n\nUSER REQUEST:\n{idea_body}"
         run_agent(
             args.agent,
             resolved_exec,
@@ -679,11 +798,28 @@ def execute_pipeline(args: argparse.Namespace) -> int:
     if args.resume_from in ("phase1", "phase2"):
         validate_artifact(Path("PRD.md"), "Phase 2 precondition")
         validate_artifact(Path("TASKS.md"), "Phase 2 precondition")
-        print("=== [PHASE 2] UI/UX Designer -> DESIGN_SPEC.md ===")
-        uiux_prompt = (
-            f"{ROLE_FILES['uiux'].read_text(encoding='utf-8')}\n\n"
-            "Read ./PRD.md and ./TASKS.md from the current directory and generate ./DESIGN_SPEC.md."
+        print("=== [PHASE 2] UI/UX Designer -> FigCraft Mockup & DESIGN_SPEC.md ===")
+        uiux_context: list[str] = [
+            "Read ./PRD.md and ./TASKS.md from the current directory.",
+        ]
+        if brainstorm_exists:
+            uiux_context.append("Also read ./BRAINSTORM_SUMMARY.md for approved UX context.")
+        if style_ref_exists:
+            uiux_context.append("Clone visual style DNA faithfully from ./design/STYLE_REFERENCE.md.")
+        if ref_image_path is not None:
+            if style_ref_exists:
+                uiux_context.append(f"Primary reference image is at ./{ref_image_path.as_posix()}.")
+            else:
+                uiux_context.append(
+                    f"First extract visual style DNA from ./{ref_image_path.as_posix()} using "
+                    "./.agent/prompts/universal-style-clone.md into ./design/STYLE_REFERENCE.md."
+                )
+        uiux_context.append(
+            "For UI projects, design the visual mockup in FigCraft first (./design/mockup.figcraft and "
+            "./design/mockup-preview.png via FigCraft MCP or figcraft-cli; set fill: 'none' on transparent wrappers "
+            "and verify with screenshot + design.audit), then generate ./DESIGN_SPEC.md."
         )
+        uiux_prompt = f"{ROLE_FILES['uiux'].read_text(encoding='utf-8')}\n\n" + " ".join(uiux_context)
         run_agent(
             args.agent,
             resolved_exec,
@@ -697,6 +833,13 @@ def execute_pipeline(args: argparse.Namespace) -> int:
         )
         validate_artifact(Path("DESIGN_SPEC.md"), "Phase 2", r"^#\s+")
         git_checkpoint("phase-2-design-spec", enable_git)
+
+        if getattr(args, "pause_after_design", False):
+            print("\n=== [PAUSED AFTER DESIGN] User Approval Gate ===")
+            print("Review ./design/mockup-preview.png (or ./design/mockup.figcraft) and ./DESIGN_SPEC.md.")
+            print("To approve and continue to Programmer & QC, run with: --resume-from phase3")
+            print_summary(False, 0)
+            return 0
 
     validate_artifact(Path("PRD.md"), "Phase 3 precondition")
     validate_artifact(Path("TASKS.md"), "Phase 3 precondition")
@@ -742,7 +885,8 @@ def execute_pipeline(args: argparse.Namespace) -> int:
         print(f"=== [PHASE 4 - Iteration {i}/{args.max_retries}] QC Tester -> Automated Test & Audit ===")
         qc_prompt = (
             f"{ROLE_FILES['qc'].read_text(encoding='utf-8')}\n\n"
-            "Read ./PRD.md, ./TASKS.md, and ./DESIGN_SPEC.md. "
+            "Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), "
+            "and ./design/mockup-preview.png (if present). "
             "Write and run automated tests safely in terminal (no hanging servers or leaked ports), "
             "then write a fresh ./QA_REPORT.md ending with STATUS: PASS or STATUS: FAIL."
         )
@@ -787,6 +931,10 @@ def execute_pipeline(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.resolved_brainstorm_file:
+        args.resolved_brainstorm_file = str(Path(args.resolved_brainstorm_file).expanduser().resolve())
+    if args.resolved_style_ref:
+        args.resolved_style_ref = str(Path(args.resolved_style_ref).expanduser().resolve())
     orig_cwd = Path.cwd()
     if args.target_dir:
         template_root = resolve_template_root()

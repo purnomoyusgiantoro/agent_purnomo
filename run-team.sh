@@ -5,6 +5,9 @@ AGENT_CMD="${AGENT_CMD:-agy}"
 MAX_RETRIES="${MAX_RETRIES:-3}"
 RESUME_FROM="phase1"
 TARGET_DIR=""
+BRAINSTORM_FILE=""
+STYLE_REF=""
+PAUSE_AFTER_DESIGN=false
 ALLOW_INCOMPLETE_TASKS=false
 ENABLE_GIT=true
 IDEA=""
@@ -19,6 +22,9 @@ Options:
   --agent <cmd>              CLI agent command to invoke (default: agy, or $AGENT_CMD)
   --max-retries <n>          Max Phase 3-4 iterations (default: 3)
   --resume-from <phase>      Start from: phase1 | phase2 | phase3 | phase4 (default: phase1)
+  --brainstorm-file <file>   Optional Stage 0 BRAINSTORM_SUMMARY.md path
+  --style-ref <file>         Optional first reference image or style-spec .md path
+  --pause-after-design       Stop cleanly after Phase 2 for user approval before coding
   --allow-incomplete-tasks   Accept STATUS: PASS even if unchecked '- [ ]' remain in TASKS.md
   --no-git                   Disable automatic Git init and phase checkpoint commits
   -h, --help                 Show this help message
@@ -42,6 +48,18 @@ while [[ $# -gt 0 ]]; do
     --resume-from)
       RESUME_FROM="${2:?Missing value for --resume-from}"
       shift 2
+      ;;
+    --brainstorm-file)
+      BRAINSTORM_FILE="${2:?Missing value for --brainstorm-file}"
+      shift 2
+      ;;
+    --style-ref)
+      STYLE_REF="${2:?Missing value for --style-ref}"
+      shift 2
+      ;;
+    --pause-after-design)
+      PAUSE_AFTER_DESIGN=true
+      shift
       ;;
     --allow-incomplete-tasks)
       ALLOW_INCOMPLETE_TASKS=true
@@ -84,10 +102,26 @@ case "$RESUME_FROM" in
     ;;
 esac
 
-if [[ "$RESUME_FROM" == "phase1" && -z "$IDEA" ]]; then
-  echo "Error: Project idea is required when starting from phase1." >&2
+if [[ "$RESUME_FROM" == "phase1" && -z "$IDEA" && -z "$BRAINSTORM_FILE" ]]; then
+  echo "Error: Project idea or --brainstorm-file is required when starting from phase1." >&2
   usage
   exit 1
+fi
+
+if [[ -n "$BRAINSTORM_FILE" ]]; then
+  if [[ ! -f "$BRAINSTORM_FILE" ]]; then
+    echo "FATAL: --brainstorm-file not found: $BRAINSTORM_FILE" >&2
+    exit 1
+  fi
+  BRAINSTORM_FILE="$(cd "$(dirname "$BRAINSTORM_FILE")" && pwd)/$(basename "$BRAINSTORM_FILE")"
+fi
+
+if [[ -n "$STYLE_REF" ]]; then
+  if [[ ! -f "$STYLE_REF" ]]; then
+    echo "FATAL: --style-ref not found: $STYLE_REF" >&2
+    exit 1
+  fi
+  STYLE_REF="$(cd "$(dirname "$STYLE_REF")" && pwd)/$(basename "$STYLE_REF")"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -125,7 +159,7 @@ if [[ -n "$TARGET_DIR" ]]; then
   if [[ ! -d "$TEMPLATE_ROOT/.agent/roles" && -d "$SCRIPT_DIR/.agent/roles" ]]; then
     TEMPLATE_ROOT="$SCRIPT_DIR"
   fi
-  mkdir -p "$TARGET_DIR/.agent/roles" "$TARGET_DIR/.agent/workflows"
+  mkdir -p "$TARGET_DIR/.agent/roles" "$TARGET_DIR/.agent/workflows" "$TARGET_DIR/.agent/prompts"
   if [[ -d "$TEMPLATE_ROOT/.agent/roles" ]]; then
     cp -rn "$TEMPLATE_ROOT/.agent/roles/." "$TARGET_DIR/.agent/roles/" 2>/dev/null || \
       cp -r "$TEMPLATE_ROOT/.agent/roles/." "$TARGET_DIR/.agent/roles/"
@@ -133,6 +167,10 @@ if [[ -n "$TARGET_DIR" ]]; then
   if [[ -d "$TEMPLATE_ROOT/.agent/workflows" ]]; then
     cp -rn "$TEMPLATE_ROOT/.agent/workflows/." "$TARGET_DIR/.agent/workflows/" 2>/dev/null || \
       cp -r "$TEMPLATE_ROOT/.agent/workflows/." "$TARGET_DIR/.agent/workflows/"
+  fi
+  if [[ -d "$TEMPLATE_ROOT/.agent/prompts" ]]; then
+    cp -rn "$TEMPLATE_ROOT/.agent/prompts/." "$TARGET_DIR/.agent/prompts/" 2>/dev/null || \
+      cp -r "$TEMPLATE_ROOT/.agent/prompts/." "$TARGET_DIR/.agent/prompts/"
   fi
   if [[ -f "$TEMPLATE_ROOT/.gitignore" && ! -f "$TARGET_DIR/.gitignore" ]]; then
     cp "$TEMPLATE_ROOT/.gitignore" "$TARGET_DIR/.gitignore"
@@ -154,6 +192,28 @@ if ! command -v "$AGENT_CMD" >/dev/null 2>&1; then
 fi
 
 mkdir -p "$LOG_DIR"
+
+if [[ -n "$BRAINSTORM_FILE" && "$BRAINSTORM_FILE" != "$PWD/BRAINSTORM_SUMMARY.md" ]]; then
+  cp "$BRAINSTORM_FILE" BRAINSTORM_SUMMARY.md
+fi
+
+if [[ -n "$STYLE_REF" ]]; then
+  mkdir -p design
+  style_base="$(basename "$STYLE_REF")"
+  style_ext="${style_base##*.}"
+  style_ext_lower="${style_ext,,}"
+  if [[ "$style_ext_lower" == "md" ]]; then
+    if [[ "$STYLE_REF" != "$PWD/design/STYLE_REFERENCE.md" ]]; then
+      cp "$STYLE_REF" design/STYLE_REFERENCE.md
+    fi
+  else
+    if [[ "$style_base" != *.* ]]; then style_ext_lower="png"; fi
+    dst_ref="$PWD/design/reference-image.${style_ext_lower}"
+    if [[ "$STYLE_REF" != "$dst_ref" ]]; then
+      cp "$STYLE_REF" "$dst_ref"
+    fi
+  fi
+fi
 
 require_non_empty() {
   local phase_name="$1"
@@ -208,6 +268,16 @@ freeze_specs() {
   cp PRD.md "$LOG_DIR/PRD.frozen.md"
   cp DESIGN_SPEC.md "$LOG_DIR/DESIGN_SPEC.frozen.md"
   cp TASKS.md "$LOG_DIR/TASKS.frozen.md"
+  HAS_FROZEN_STYLE_REF=false
+  HAS_FROZEN_MOCKUP=false
+  if [[ -f design/STYLE_REFERENCE.md ]]; then
+    cp design/STYLE_REFERENCE.md "$LOG_DIR/STYLE_REFERENCE.frozen.md"
+    HAS_FROZEN_STYLE_REF=true
+  fi
+  if [[ -f design/mockup.figcraft ]]; then
+    cp design/mockup.figcraft "$LOG_DIR/mockup.frozen.figcraft"
+    HAS_FROZEN_MOCKUP=true
+  fi
   FROZEN_CRITERIA_COUNT="$(count_total_criteria)"
 }
 
@@ -219,6 +289,16 @@ enforce_spec_integrity() {
   if ! cmp -s DESIGN_SPEC.md "$LOG_DIR/DESIGN_SPEC.frozen.md" 2>/dev/null; then
     echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered DESIGN_SPEC.md to frozen Phase-2 snapshot ==="
     cp "$LOG_DIR/DESIGN_SPEC.frozen.md" DESIGN_SPEC.md
+  fi
+  if [[ "$HAS_FROZEN_STYLE_REF" == true ]] && ! cmp -s design/STYLE_REFERENCE.md "$LOG_DIR/STYLE_REFERENCE.frozen.md" 2>/dev/null; then
+    echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/STYLE_REFERENCE.md to frozen snapshot ==="
+    mkdir -p design
+    cp "$LOG_DIR/STYLE_REFERENCE.frozen.md" design/STYLE_REFERENCE.md
+  fi
+  if [[ "$HAS_FROZEN_MOCKUP" == true ]] && ! cmp -s design/mockup.figcraft "$LOG_DIR/mockup.frozen.figcraft" 2>/dev/null; then
+    echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/mockup.figcraft to frozen snapshot ==="
+    mkdir -p design
+    cp "$LOG_DIR/mockup.frozen.figcraft" design/mockup.figcraft
   fi
   local cur_count
   cur_count="$(count_total_criteria)"
@@ -233,7 +313,7 @@ build_programmer_prompt() {
   local base_prompt
   base_prompt="$(cat .agent/roles/programmer.md)
 
-Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, and ./QA_REPORT.md (if present). Implement pending tasks or fix logged bugs, update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
+Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), ./design/mockup.figcraft / ./design/mockup-preview.png (if present), and ./QA_REPORT.md (if present). Implement pending tasks or fix logged bugs, match the style tokens and FigCraft mockup faithfully without modifying them, update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
 
   if [[ "$iter" -le 1 && ! -f QA_REPORT.md ]]; then
     printf '%s' "$base_prompt"
@@ -295,10 +375,21 @@ run_agent() {
 
 if [[ "$RESUME_FROM" == "phase1" ]]; then
   echo "=== [PHASE 1] Project Manager -> PRD.md & TASKS.md ==="
-  PM_PROMPT="$(cat .agent/roles/pm.md)
+  PM_EXTRA=""
+  if [[ -f BRAINSTORM_SUMMARY.md ]]; then
+    PM_EXTRA="${PM_EXTRA}
+
+Read approved Stage 0 decisions from ./BRAINSTORM_SUMMARY.md first."
+  fi
+  if [[ -f design/STYLE_REFERENCE.md ]]; then
+    PM_EXTRA="${PM_EXTRA}
+Align UI scope and tone notes with ./design/STYLE_REFERENCE.md."
+  fi
+  IDEA_BODY="${IDEA:-(Follow the approved specification in ./BRAINSTORM_SUMMARY.md)}"
+  PM_PROMPT="$(cat .agent/roles/pm.md)${PM_EXTRA}
 
 USER REQUEST:
-$IDEA"
+$IDEA_BODY"
   run_agent "$LOG_DIR/phase1.log" "$PM_PROMPT"
   require_non_empty "Phase 1" PRD.md TASKS.md
   git_checkpoint "phase-1-prd-and-tasks"
@@ -306,13 +397,36 @@ fi
 
 if [[ "$RESUME_FROM" == "phase1" || "$RESUME_FROM" == "phase2" ]]; then
   require_non_empty "Phase 2 precondition" PRD.md TASKS.md
-  echo "=== [PHASE 2] UI/UX Designer -> DESIGN_SPEC.md ==="
+  echo "=== [PHASE 2] UI/UX Designer -> FigCraft Mockup & DESIGN_SPEC.md ==="
+  UIUX_CONTEXT="Read ./PRD.md and ./TASKS.md from the current directory."
+  if [[ -f BRAINSTORM_SUMMARY.md ]]; then
+    UIUX_CONTEXT="$UIUX_CONTEXT Also read ./BRAINSTORM_SUMMARY.md for approved UX context."
+  fi
+  if [[ -f design/STYLE_REFERENCE.md ]]; then
+    UIUX_CONTEXT="$UIUX_CONTEXT Clone visual style DNA faithfully from ./design/STYLE_REFERENCE.md."
+  fi
+  REF_IMG="$(find design -maxdepth 1 -type f -name 'reference-image.*' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$REF_IMG" ]]; then
+    if [[ -f design/STYLE_REFERENCE.md ]]; then
+      UIUX_CONTEXT="$UIUX_CONTEXT Primary reference image is at ./$REF_IMG."
+    else
+      UIUX_CONTEXT="$UIUX_CONTEXT First extract visual style DNA from ./$REF_IMG using ./.agent/prompts/universal-style-clone.md into ./design/STYLE_REFERENCE.md."
+    fi
+  fi
+  UIUX_CONTEXT="$UIUX_CONTEXT For UI projects, design the visual mockup in FigCraft first (./design/mockup.figcraft and ./design/mockup-preview.png via FigCraft MCP or figcraft-cli; set fill: 'none' on transparent wrappers and verify with screenshot + design.audit), then generate ./DESIGN_SPEC.md."
   UIUX_PROMPT="$(cat .agent/roles/uiux.md)
 
-Read ./PRD.md and ./TASKS.md from the current directory and generate ./DESIGN_SPEC.md."
+$UIUX_CONTEXT"
   run_agent "$LOG_DIR/phase2.log" "$UIUX_PROMPT"
   require_non_empty "Phase 2" DESIGN_SPEC.md
   git_checkpoint "phase-2-design-spec"
+
+  if [[ "$PAUSE_AFTER_DESIGN" == true ]]; then
+    echo "=== [PAUSED AFTER DESIGN] User Approval Gate ==="
+    echo "Review ./design/mockup-preview.png (or ./design/mockup.figcraft) and ./DESIGN_SPEC.md."
+    echo "To approve and continue to Programmer & QC, run with: --resume-from phase3"
+    exit 0
+  fi
 fi
 
 require_non_empty "Phase 3 precondition" PRD.md TASKS.md DESIGN_SPEC.md
@@ -337,7 +451,7 @@ for i in $(seq 1 "$MAX_RETRIES"); do
   echo "=== [PHASE 4 - Iteration $i/$MAX_RETRIES] QC Tester -> Automated Test & Audit ==="
   QC_PROMPT="$(cat .agent/roles/qc.md)
 
-Read ./PRD.md, ./TASKS.md, and ./DESIGN_SPEC.md. Write and run automated tests safely in terminal (no hanging servers or leaked ports), then write a fresh ./QA_REPORT.md ending with STATUS: PASS or STATUS: FAIL."
+Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), and ./design/mockup-preview.png (if present). Write and run automated tests safely in terminal (no hanging servers or leaked ports), then write a fresh ./QA_REPORT.md ending with STATUS: PASS or STATUS: FAIL."
   run_agent "$LOG_DIR/phase4_iter${i}.log" "$QC_PROMPT"
   require_non_empty "Phase 4 (Iteration $i)" QA_REPORT.md
 

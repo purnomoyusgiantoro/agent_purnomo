@@ -1,4 +1,6 @@
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -200,7 +202,7 @@ class RunTeamUnitTests(unittest.TestCase):
         self.assertIsNone(stdin_agy)
 
         cmd_agy_stdin, stdin_agy2 = run_team.build_agent_command("agy", "C:\\bin\\agy.EXE", "hello", "stdin", "")
-        self.assertEqual(cmd_agy_stdin, ["C:\\bin\\agy.EXE", "--dangerously-skip-permissions", "-p"])
+        self.assertEqual(cmd_agy_stdin, ["C:\\bin\\agy.EXE", "--dangerously-skip-permissions"])
         self.assertEqual(stdin_agy2, "hello")
 
         cmd_agy_dedup, _ = run_team.build_agent_command(
@@ -315,6 +317,213 @@ class RunTeamUnitTests(unittest.TestCase):
             retry_prompt = (target_project / ".mock_last_prog_prompt.txt").read_text(encoding="utf-8")
             self.assertIn("BUG-01", retry_prompt)
             self.assertIn("Verify build", retry_prompt)
+
+    def test_bootstrap_copies_prompts_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "prompts").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "pm.md").write_text("pm", encoding="utf-8")
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("wf", encoding="utf-8")
+            (template_dir / ".agent" / "prompts" / "universal-style-clone.md").write_text(
+                "# Universal Style-Clone Prompt\n", encoding="utf-8"
+            )
+            target_dir = tmp_path / "target_project"
+            run_team.bootstrap_target_dir(target_dir, template_dir)
+            copied_prompt = target_dir / ".agent" / "prompts" / "universal-style-clone.md"
+            self.assertTrue(copied_prompt.is_file())
+            self.assertIn("Universal Style-Clone Prompt", copied_prompt.read_text(encoding="utf-8"))
+
+    def test_spec_integrity_protects_style_ref_and_mockup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            design_dir = p / "design"
+            design_dir.mkdir()
+            prd = p / "PRD.md"
+            design = p / "DESIGN_SPEC.md"
+            tasks = p / "TASKS.md"
+            style_ref = design_dir / "STYLE_REFERENCE.md"
+            mockup = design_dir / "mockup.figcraft"
+
+            prd.write_text("# PRD\n", encoding="utf-8")
+            design.write_text("# Design\n", encoding="utf-8")
+            tasks.write_text("# Tasks\n### TASK-01: Build\n- [ ] Done\n", encoding="utf-8")
+            original_style = "# Style Reference DNA\n- Background: #0B0E14\n"
+            original_mockup = b"FIGCRAFT-BINARY-MOCK"
+            style_ref.write_text(original_style, encoding="utf-8")
+            mockup.write_bytes(original_mockup)
+
+            snap = run_team.capture_spec_snapshot(prd, design, tasks, mockup, style_ref)
+
+            style_ref.write_text("# Tampered\n", encoding="utf-8")
+            mockup.write_bytes(b"CORRUPTED")
+
+            warnings = run_team.enforce_spec_integrity(snap, prd, design, tasks, mockup, style_ref)
+            self.assertEqual(len(warnings), 2)
+            self.assertEqual(style_ref.read_text(encoding="utf-8"), original_style)
+            self.assertEqual(mockup.read_bytes(), original_mockup)
+
+    def test_pause_after_design_and_brainstorm_style_ref_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "prompts").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "pm.md").write_text("Senior Technical Project Manager", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "uiux.md").write_text("Principal Product UI/UX Designer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "programmer.md").write_text("Senior Fullstack Software Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "qc.md").write_text("Lead QA Automation Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("workflow", encoding="utf-8")
+            (template_dir / ".agent" / "prompts" / "universal-style-clone.md").write_text("prompt", encoding="utf-8")
+
+            brainstorm_src = tmp_path / "my-brainstorm.md"
+            brainstorm_src.write_text("# Brainstorm Summary\nApproved app idea\n", encoding="utf-8")
+            ref_img_src = tmp_path / "hero-ref.png"
+            ref_img_src.write_bytes(b"\x89PNG\r\n\x1a\nMOCK")
+            ref_md_src = tmp_path / "style-spec.md"
+            ref_md_src.write_text("# Style Reference DNA\nDark obsidian\n", encoding="utf-8")
+
+            wrapper = _write_mock_wrapper(tmp_path)
+            target_img = tmp_path / "proj_img"
+            target_md = tmp_path / "proj_md"
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(template_dir)
+                rc1 = run_team.main(
+                    [
+                        "--target-dir",
+                        str(target_img),
+                        "--agent",
+                        str(wrapper),
+                        "--brainstorm-file",
+                        str(brainstorm_src),
+                        "--style-ref",
+                        str(ref_img_src),
+                        "--pause-after-design",
+                        "--no-git",
+                    ]
+                )
+                rc2 = run_team.main(
+                    [
+                        "--target-dir",
+                        str(target_md),
+                        "--agent",
+                        str(wrapper),
+                        "--brainstorm-file",
+                        str(brainstorm_src),
+                        "--style-ref",
+                        str(ref_md_src),
+                        "--pause-after-design",
+                        "--no-git",
+                    ]
+                )
+            finally:
+                os.chdir(orig_cwd)
+
+            self.assertEqual(rc1, 0)
+            self.assertTrue((target_img / "BRAINSTORM_SUMMARY.md").is_file())
+            self.assertTrue((target_img / "design" / "reference-image.png").is_file())
+            self.assertTrue((target_img / "DESIGN_SPEC.md").is_file())
+            self.assertFalse((target_img / "app.py").exists())
+            self.assertFalse((target_img / "QA_REPORT.md").exists())
+
+            self.assertEqual(rc2, 0)
+            self.assertTrue((target_md / "BRAINSTORM_SUMMARY.md").is_file())
+            self.assertTrue((target_md / "design" / "STYLE_REFERENCE.md").is_file())
+            self.assertTrue((target_md / "DESIGN_SPEC.md").is_file())
+            self.assertFalse((target_md / "app.py").exists())
+
+    def test_repo_prompts_and_roles_exist(self) -> None:
+        self.assertTrue((ROOT / ".agent" / "prompts" / "universal-style-clone.md").is_file())
+        for role in ("pm.md", "uiux.md", "programmer.md", "qc.md"):
+            self.assertTrue((ROOT / ".agent" / "roles" / role).is_file())
+
+    def test_powershell_runner_is_pure_ascii(self) -> None:
+        ps_text = (ROOT / "run-team.ps1").read_text(encoding="utf-8")
+        non_ascii = [(i + 1, ch) for i, line in enumerate(ps_text.splitlines()) for ch in line if ord(ch) > 127]
+        self.assertEqual(non_ascii, [], msg=f"Non-ASCII characters break PS 5.1 without BOM: {non_ascii}")
+
+    @unittest.skipUnless(
+        os.name == "nt" and shutil.which("powershell") is not None,
+        "Windows PowerShell 5.1 regression test",
+    )
+    def test_powershell_runner_agy_adapter_no_char_splat_and_stdin(self) -> None:
+        ps_mock_script = (
+            "import sys\n"
+            "args = sys.argv[1:]\n"
+            "if '-' in args:\n"
+            "    sys.stderr.write(f'Char-splatted args detected: {args!r}\\n')\n"
+            "    sys.exit(2)\n"
+            "if '--dangerously-skip-permissions' not in args:\n"
+            "    sys.stderr.write(f'Missing --dangerously-skip-permissions in {args!r}\\n')\n"
+            "    sys.exit(2)\n"
+            "if '-p' in args and args.index('-p') == len(args) - 1:\n"
+            "    sys.stderr.write(f'Dangling -p flag in stdin mode: {args!r}\\n')\n"
+            "    sys.exit(2)\n"
+            + MOCK_AGENT_SCRIPT
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "pm.md").write_text(
+                "Senior Technical Project Manager", encoding="utf-8"
+            )
+            (template_dir / ".agent" / "roles" / "uiux.md").write_text(
+                "Principal Product UI/UX Designer", encoding="utf-8"
+            )
+            (template_dir / ".agent" / "roles" / "programmer.md").write_text(
+                "Senior Fullstack Software Engineer", encoding="utf-8"
+            )
+            (template_dir / ".agent" / "roles" / "qc.md").write_text(
+                'Lead QA Automation Engineer\nkill "$SERVER_PID"', encoding="utf-8"
+            )
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("workflow", encoding="utf-8")
+
+            mock_agent = tmp_path / "mock_agy.py"
+            mock_agent.write_text(ps_mock_script, encoding="utf-8")
+            wrapper = tmp_path / "agy.cmd"
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{mock_agent}" %*\r\n', encoding="utf-8")
+
+            target_project = tmp_path / "new_project"
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ROOT / "run-team.ps1"),
+                    "-TargetDir",
+                    str(target_project),
+                    "-AgentCmd",
+                    str(wrapper),
+                    "-NoGit",
+                    "-MaxRetries",
+                    "2",
+                    'Buatkan fitur "manajemen user"',
+                ],
+                cwd=str(template_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertTrue((target_project / "PRD.md").is_file())
+            self.assertTrue((target_project / "TASKS.md").is_file())
+            self.assertTrue((target_project / "DESIGN_SPEC.md").is_file())
+            self.assertTrue((target_project / "QA_REPORT.md").is_file())
+            self.assertTrue(run_team.is_qa_pass(target_project / "QA_REPORT.md"))
 
 
 if __name__ == "__main__":

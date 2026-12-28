@@ -13,13 +13,15 @@ agent_purnomo/
 │   └── workflows/
 │       └── ci.yml           # GitHub Actions CI (Linux + Windows unittest & syntax checks)
 ├── .agent/
+│   ├── prompts/
+│   │   └── universal-style-clone.md # Prompt universal ekstraksi DNA visual dari Image Referensi #1
 │   ├── roles/
 │   │   ├── pm.md            # Senior Technical PM -> PRD.md & TASKS.md (dengan template skema)
-│   │   ├── uiux.md          # Principal UI/UX Designer -> DESIGN_SPEC.md (dengan template skema)
+│   │   ├── uiux.md          # Principal UI/UX Designer -> FigCraft mockup & DESIGN_SPEC.md
 │   │   ├── programmer.md    # Senior Fullstack Engineer -> Kode, build, update [x] TASKS.md
 │   │   └── qc.md            # Lead QA Auditor -> Automated tests, safe cleanup, QA_REPORT.md
 │   ├── workflows/
-│   │   └── dev-team.md      # Slash-command orchestrator (/dev-team) dengan isolasi sub-agent
+│   │   └── dev-team.md      # Slash-command orchestrator (/dev-team) alur 5 tahap dengan isolasi sub-agent
 │   └── logs/                # (Auto-generated & gitignored) Log eksekusi, snapshot frozen & arsip QA
 ├── examples/
 │   └── sample-output/       # Contoh referensi output PRD, TASKS, DESIGN_SPEC, QA_REPORT
@@ -32,9 +34,17 @@ agent_purnomo/
 
 ---
 
-## 2. Peningkatan & Kontrak Keamanan Orkestrasi
+## 2. Alur 5 Tahap & Kontrak Keamanan Orkestrasi
 
-1. **Cryptographic Spec-Freeze & Anti-Tamper Guard**: Setelah Phase 2, `PRD.md`, `DESIGN_SPEC.md`, dan daftar kriteria di `TASKS.md` dikunci. Jika Programmer memodifikasi spesifikasi atau menghapus checkbox `- [ ]` pada Phase 3, runner otomatis memulihkannya.
+### Alur 5 Tahap (`/agent-purnomo` / `/dev-team`)
+0. **Stage 0 — Deep Brainstorming (`brainstorming` skill):** Langsung aktif tanpa basa-basi pembuka. Agen wajib bertanya terus-menerus hingga yakin 100% pada 6 dimensi (tujuan, alur/fitur/out-of-scope, data/auth, edge case, platform/stack, definisi selesai) lalu menulis `./BRAINSTORM_SUMMARY.md` setelah user ACC.
+1. **Stage 1 — Image Referensi Pertama & Universal Style-Clone:** Minta **Image Referensi #1** (atau opsi **Skip / tanpa referensi**). Jika ada, jalankan `.agent/prompts/universal-style-clone.md` untuk mengekstrak *style DNA* ke `./design/STYLE_REFERENCE.md`.
+2. **Stage 2 — Phase 1 (`pm.md`):** Menghasilkan `./PRD.md` dan `./TASKS.md` berdasarkan `./BRAINSTORM_SUMMARY.md`.
+3. **Stage 3 — Phase 2 (`uiux.md`) + Gate ACC User:** Membangun mockup *high-fidelity* di **FigCraft** (`./design/mockup.figcraft` + `./design/mockup-preview.png`) dan `./DESIGN_SPEC.md` sesuai style reference. Pipeline **berhenti meminta ACC** (dan mendukung loop revisi desain) sebelum coding dimulai.
+4. **Stage 4 — Phase 3 & 4 (`programmer.md` ↔ `qc.md`):** Eksekusi implementasi & pengujian otomatis hingga lolos `STATUS: PASS` dan nol item `- [ ]` tersisa (maks 3 iterasi).
+
+### Kontrak Keamanan & Integritas
+1. **Cryptographic Spec-Freeze & Anti-Tamper Guard**: Setelah Phase 2, `PRD.md`, `DESIGN_SPEC.md`, `design/STYLE_REFERENCE.md`, `design/mockup.figcraft`, dan daftar kriteria di `TASKS.md` dikunci. Jika Programmer memodifikasi spesifikasi atau menghapus checkbox `- [ ]` pada Phase 3, runner otomatis memulihkannya.
 2. **Process-Tree Isolation & Hard Timeout Cleanup**: Setiap fase dijalankan pada *process group* terisolasi (`CREATE_NEW_PROCESS_GROUP` / `start_new_session=True`). Jika timeout (`--timeout`) tercapai atau proses berakhir, seluruh pohon proses (`taskkill /F /T` / `os.killpg`) dihentikan sehingga tidak ada zombie dev server yang membocorkan port.
 3. **Silent CLI Fatal Error Scanner**: Memindai log output tiap fase terhadap error fatal seperti `RateLimitError`, `insufficient_quota`, `AuthenticationError`, atau `invalid_api_key` meski binary CLI keluar dengan status `0`.
 4. **Strict Sandbox Environment (`--strict-sandbox`)**: Opsional menghapus token sensitif host (`GITHUB_TOKEN`, `GH_TOKEN`, `AWS_*`, `AZURE_*`, `NPM_TOKEN`, `PYPI_TOKEN`, `SSH_AUTH_SOCK`) sebelum menjalankan proses agen.
@@ -89,6 +99,9 @@ chmod +x run-team.sh
 | `--resume-from <phase>` | `-ResumeFrom <phase>` | `phase1` | Lanjutkan dari `phase1`, `phase2`, `phase3`, atau `phase4` |
 | `--timeout <sec>` | *(Python only)* | `1800` | Batas waktu eksekusi per fase (kill process tree) |
 | `--strict-sandbox` | *(Python only)* | `false` | Hapus env var token host sensitif sebelum spawn agen |
+| `--brainstorm-file <file>` | `-BrainstormFile <file>` | `""` | Path ke `BRAINSTORM_SUMMARY.md` hasil Stage 0 |
+| `--style-ref <file>` | `-StyleRef <file>` | `""` | Path ke image referensi pertama atau `.md` style spec |
+| `--pause-after-design` | `-PauseAfterDesign` | `false` | Berhenti setelah Phase 2 untuk ACC desain FigCraft sebelum coding |
 | `--allow-incomplete-tasks` | `-AllowIncompleteTasks` | `false` | Izinkan `STATUS: PASS` walau masih ada `- [ ]` di `TASKS.md` |
 | `--no-git` | `-NoGit` | `false` | Nonaktifkan auto-init & checkpoint commit Git |
 

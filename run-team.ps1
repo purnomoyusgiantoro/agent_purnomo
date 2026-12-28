@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [string]$Idea = "",
@@ -16,6 +16,12 @@ param(
     [ValidateSet("auto", "arg", "stdin")]
     [string]$PromptMode = "auto",
 
+    [string]$BrainstormFile = "",
+
+    [string]$StyleRef = "",
+
+    [switch]$PauseAfterDesign,
+
     [switch]$AllowIncompleteTasks,
 
     [switch]$NoGit
@@ -25,9 +31,27 @@ $ErrorActionPreference = "Stop"
 $LogDir = ".agent/logs"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-if ($ResumeFrom -eq "phase1" -and [string]::IsNullOrWhiteSpace($Idea)) {
-    Write-Error "Project idea is required when starting from phase1. Example: .\run-team.ps1 -Idea 'Build a personal finance tracker'"
+if ($ResumeFrom -eq "phase1" -and [string]::IsNullOrWhiteSpace($Idea) -and [string]::IsNullOrWhiteSpace($BrainstormFile)) {
+    Write-Error "Project idea or -BrainstormFile is required when starting from phase1. Example: .\run-team.ps1 -Idea 'Build a personal finance tracker'"
     exit 1
+}
+
+$ResolvedBrainstormFile = ""
+if (-not [string]::IsNullOrWhiteSpace($BrainstormFile)) {
+    if (-not (Test-Path $BrainstormFile)) {
+        Write-Error "FATAL: -BrainstormFile not found: $BrainstormFile"
+        exit 1
+    }
+    $ResolvedBrainstormFile = (Resolve-Path $BrainstormFile).Path
+}
+
+$ResolvedStyleRef = ""
+if (-not [string]::IsNullOrWhiteSpace($StyleRef)) {
+    if (-not (Test-Path $StyleRef)) {
+        Write-Error "FATAL: -StyleRef not found: $StyleRef"
+        exit 1
+    }
+    $ResolvedStyleRef = (Resolve-Path $StyleRef).Path
 }
 
 function Ensure-GitIgnore {
@@ -73,8 +97,9 @@ try {
         $templateRoot = if (Test-Path ".agent/roles") { (Get-Location).Path } else { $ScriptDir }
         New-Item -ItemType Directory -Force -Path "$TargetDir/.agent/roles" | Out-Null
         New-Item -ItemType Directory -Force -Path "$TargetDir/.agent/workflows" | Out-Null
+        New-Item -ItemType Directory -Force -Path "$TargetDir/.agent/prompts" | Out-Null
 
-        foreach ($sub in @("roles", "workflows")) {
+        foreach ($sub in @("roles", "workflows", "prompts")) {
             $srcDir = Join-Path $templateRoot ".agent/$sub"
             $dstDir = Join-Path $TargetDir ".agent/$sub"
             if (Test-Path $srcDir) {
@@ -116,6 +141,26 @@ try {
 
     New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedBrainstormFile)) {
+        $dstBrainstorm = Join-Path (Get-Location).Path "BRAINSTORM_SUMMARY.md"
+        if ($ResolvedBrainstormFile -ne $dstBrainstorm) {
+            Copy-Item -Force $ResolvedBrainstormFile $dstBrainstorm
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedStyleRef)) {
+        New-Item -ItemType Directory -Force -Path "design" | Out-Null
+        $ext = [System.IO.Path]::GetExtension($ResolvedStyleRef).ToLowerInvariant()
+        if ($ext -eq ".md") {
+            $dstStyle = Join-Path (Get-Location).Path "design/STYLE_REFERENCE.md"
+        } else {
+            if ([string]::IsNullOrWhiteSpace($ext)) { $ext = ".png" }
+            $dstStyle = Join-Path (Get-Location).Path "design/reference-image$ext"
+        }
+        if ($ResolvedStyleRef -ne $dstStyle) {
+            Copy-Item -Force $ResolvedStyleRef $dstStyle
+        }
+    }
+
     function Assert-NonEmptyArtifacts {
         param(
             [string]$PhaseName,
@@ -123,7 +168,7 @@ try {
         )
         foreach ($p in $Paths) {
             if (-not (Test-Path $p) -or (Get-Item $p).Length -eq 0) {
-                throw "FATAL: Gate failed after $PhaseName — '$p' is missing or empty."
+                throw "FATAL: Gate failed after $PhaseName - '$p' is missing or empty."
             }
         }
     }
@@ -176,11 +221,22 @@ try {
         Copy-Item -Force "PRD.md" "$LogDir/PRD.frozen.md"
         Copy-Item -Force "DESIGN_SPEC.md" "$LogDir/DESIGN_SPEC.frozen.md"
         Copy-Item -Force "TASKS.md" "$LogDir/TASKS.frozen.md"
-        return @{
+        $snap = @{
             PrdHash = (Get-FileHash "PRD.md" -Algorithm SHA256).Hash
             DesignHash = (Get-FileHash "DESIGN_SPEC.md" -Algorithm SHA256).Hash
+            StyleRefHash = $null
+            MockupHash = $null
             TotalCriteria = Get-TotalCriteriaCount
         }
+        if (Test-Path "design/STYLE_REFERENCE.md") {
+            Copy-Item -Force "design/STYLE_REFERENCE.md" "$LogDir/STYLE_REFERENCE.frozen.md"
+            $snap.StyleRefHash = (Get-FileHash "design/STYLE_REFERENCE.md" -Algorithm SHA256).Hash
+        }
+        if (Test-Path "design/mockup.figcraft") {
+            Copy-Item -Force "design/mockup.figcraft" "$LogDir/mockup.frozen.figcraft"
+            $snap.MockupHash = (Get-FileHash "design/mockup.figcraft" -Algorithm SHA256).Hash
+        }
+        return $snap
     }
 
     function Enforce-SpecIntegrity {
@@ -193,6 +249,20 @@ try {
             Write-Host "=== [SECURITY/INTEGRITY WARN] Restoring tampered DESIGN_SPEC.md to frozen Phase-2 snapshot ===" -ForegroundColor Yellow
             Copy-Item -Force "$LogDir/DESIGN_SPEC.frozen.md" "DESIGN_SPEC.md"
         }
+        if ($Snapshot.StyleRefHash -ne $null) {
+            if (-not (Test-Path "design/STYLE_REFERENCE.md") -or (Get-FileHash "design/STYLE_REFERENCE.md" -Algorithm SHA256).Hash -ne $Snapshot.StyleRefHash) {
+                Write-Host "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/STYLE_REFERENCE.md to frozen snapshot ===" -ForegroundColor Yellow
+                New-Item -ItemType Directory -Force -Path "design" | Out-Null
+                Copy-Item -Force "$LogDir/STYLE_REFERENCE.frozen.md" "design/STYLE_REFERENCE.md"
+            }
+        }
+        if ($Snapshot.MockupHash -ne $null) {
+            if (-not (Test-Path "design/mockup.figcraft") -or (Get-FileHash "design/mockup.figcraft" -Algorithm SHA256).Hash -ne $Snapshot.MockupHash) {
+                Write-Host "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/mockup.figcraft to frozen snapshot ===" -ForegroundColor Yellow
+                New-Item -ItemType Directory -Force -Path "design" | Out-Null
+                Copy-Item -Force "$LogDir/mockup.frozen.figcraft" "design/mockup.figcraft"
+            }
+        }
         $curCount = Get-TotalCriteriaCount
         if ($curCount -lt $Snapshot.TotalCriteria) {
             Write-Host "=== [SECURITY/INTEGRITY WARN] Criteria count dropped ($curCount < $($Snapshot.TotalCriteria)) in TASKS.md! Restoring frozen TASKS.md ===" -ForegroundColor Yellow
@@ -203,7 +273,7 @@ try {
     function Build-ProgrammerPrompt {
         param([int]$Iteration)
         $progRole = Get-Content -Raw -Encoding UTF8 ".agent/roles/programmer.md"
-        $base = "$progRole`n`nRead ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, and ./QA_REPORT.md (if present). Implement pending tasks or fix logged bugs, update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
+        $base = "$progRole`n`nRead ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), ./design/mockup.figcraft / ./design/mockup-preview.png (if present), and ./QA_REPORT.md (if present). Implement pending tasks or fix logged bugs, match the style tokens and FigCraft mockup faithfully without modifying them, update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
         if ($Iteration -le 1 -and -not (Test-Path "QA_REPORT.md")) {
             return $base
         }
@@ -229,35 +299,37 @@ try {
             [string]$LogFile,
             [string]$PromptText
         )
+        $adapterKey = [System.IO.Path]::GetFileNameWithoutExtension($AgentCmd).ToLowerInvariant()
+        [string[]]$adapterArgs = @(switch ($adapterKey) {
+            "agy"    { "--dangerously-skip-permissions" }
+            "claude" { "--dangerously-skip-permissions" }
+            "gemini" { "--yolo" }
+            "codex"  { "--full-auto" }
+            default  { }
+        })
+
         $effectiveMode = $PromptMode
         $isBatchWrapper = $resolvedCmd.Source -match '\.(cmd|bat)$'
         if ($effectiveMode -eq "auto") {
-            if ($PromptText.Length -gt 8000 -or ($isBatchWrapper -and $PromptText.Contains("`n"))) {
+            if ($PromptText.Length -gt 8000 -or $PromptText.Contains('"') -or ($isBatchWrapper -and $PromptText.Contains("`n")) -or $adapterKey -eq "codex") {
                 $effectiveMode = "stdin"
             } else {
                 $effectiveMode = "arg"
             }
         }
 
-        $adapterKey = [System.IO.Path]::GetFileNameWithoutExtension($AgentCmd).ToLowerInvariant()
-        $adapterArgs = switch ($adapterKey) {
-            "agy"    { @("--dangerously-skip-permissions") }
-            "claude" { @("--dangerously-skip-permissions") }
-            "gemini" { @("--yolo") }
-            "codex"  { @("--full-auto") }
-            default  { @() }
-        }
-
         $prevPref = $ErrorActionPreference
+        $prevOutputEncoding = $OutputEncoding
         $ErrorActionPreference = "Continue"
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
         try {
             if ($effectiveMode -eq "stdin") {
                 if ($adapterKey -eq "gemini") {
-                    $PromptText | & $resolvedCmd.Source @adapterArgs -p "" 2>&1 | Tee-Object -FilePath $LogFile
-                } elseif ($adapterKey -eq "codex") {
-                    $PromptText | & $resolvedCmd.Source @adapterArgs 2>&1 | Tee-Object -FilePath $LogFile
-                } else {
+                    $PromptText | & $resolvedCmd.Source @adapterArgs '-p=' 2>&1 | Tee-Object -FilePath $LogFile
+                } elseif ($adapterKey -eq "claude") {
                     $PromptText | & $resolvedCmd.Source @adapterArgs -p 2>&1 | Tee-Object -FilePath $LogFile
+                } else {
+                    $PromptText | & $resolvedCmd.Source @adapterArgs 2>&1 | Tee-Object -FilePath $LogFile
                 }
             } else {
                 if ($adapterKey -eq "codex") {
@@ -269,6 +341,7 @@ try {
             $exitCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevPref
+            $OutputEncoding = $prevOutputEncoding
         }
         if ($exitCode -ne 0) {
             throw "Agent command '$AgentCmd' exited with code $exitCode. See $LogFile"
@@ -282,7 +355,15 @@ try {
     if ($ResumeFrom -eq "phase1") {
         Write-Host "=== [PHASE 1] Project Manager -> PRD.md & TASKS.md ===" -ForegroundColor Cyan
         $pmRole = Get-Content -Raw -Encoding UTF8 ".agent/roles/pm.md"
-        $pmPrompt = "$pmRole`n`nUSER REQUEST:`n$Idea"
+        $pmExtra = ""
+        if (Test-Path "BRAINSTORM_SUMMARY.md") {
+            $pmExtra += "`n`nRead approved Stage 0 decisions from ./BRAINSTORM_SUMMARY.md first."
+        }
+        if (Test-Path "design/STYLE_REFERENCE.md") {
+            $pmExtra += "`nAlign UI scope and tone notes with ./design/STYLE_REFERENCE.md."
+        }
+        $ideaBody = if ([string]::IsNullOrWhiteSpace($Idea)) { "(Follow the approved specification in ./BRAINSTORM_SUMMARY.md)" } else { $Idea }
+        $pmPrompt = "$pmRole$pmExtra`n`nUSER REQUEST:`n$ideaBody"
         Invoke-AgentStep -LogFile "$LogDir/phase1.log" -PromptText $pmPrompt
         Assert-NonEmptyArtifacts -PhaseName "Phase 1" -Paths @("PRD.md", "TASKS.md")
         Invoke-GitCheckpoint -Message "phase-1-prd-and-tasks"
@@ -290,12 +371,35 @@ try {
 
     if ($ResumeFrom -in @("phase1", "phase2")) {
         Assert-NonEmptyArtifacts -PhaseName "Phase 2 precondition" -Paths @("PRD.md", "TASKS.md")
-        Write-Host "=== [PHASE 2] UI/UX Designer -> DESIGN_SPEC.md ===" -ForegroundColor Cyan
+        Write-Host "=== [PHASE 2] UI/UX Designer -> FigCraft Mockup & DESIGN_SPEC.md ===" -ForegroundColor Cyan
         $uiuxRole = Get-Content -Raw -Encoding UTF8 ".agent/roles/uiux.md"
-        $uiuxPrompt = "$uiuxRole`n`nRead ./PRD.md and ./TASKS.md from the current directory and generate ./DESIGN_SPEC.md."
+        $uiuxParts = @("Read ./PRD.md and ./TASKS.md from the current directory.")
+        if (Test-Path "BRAINSTORM_SUMMARY.md") {
+            $uiuxParts += "Also read ./BRAINSTORM_SUMMARY.md for approved UX context."
+        }
+        if (Test-Path "design/STYLE_REFERENCE.md") {
+            $uiuxParts += "Clone visual style DNA faithfully from ./design/STYLE_REFERENCE.md."
+        }
+        $refImg = Get-ChildItem -Path "design" -Filter "reference-image.*" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($refImg) {
+            if (Test-Path "design/STYLE_REFERENCE.md") {
+                $uiuxParts += "Primary reference image is at ./design/$($refImg.Name)."
+            } else {
+                $uiuxParts += "First extract visual style DNA from ./design/$($refImg.Name) using ./.agent/prompts/universal-style-clone.md into ./design/STYLE_REFERENCE.md."
+            }
+        }
+        $uiuxParts += "For UI projects, design the visual mockup in FigCraft first (./design/mockup.figcraft and ./design/mockup-preview.png via FigCraft MCP or figcraft-cli; set fill: 'none' on transparent wrappers and verify with screenshot + design.audit), then generate ./DESIGN_SPEC.md."
+        $uiuxPrompt = "$uiuxRole`n`n" + ($uiuxParts -join " ")
         Invoke-AgentStep -LogFile "$LogDir/phase2.log" -PromptText $uiuxPrompt
         Assert-NonEmptyArtifacts -PhaseName "Phase 2" -Paths @("DESIGN_SPEC.md")
         Invoke-GitCheckpoint -Message "phase-2-design-spec"
+
+        if ($PauseAfterDesign) {
+            Write-Host "=== [PAUSED AFTER DESIGN] User Approval Gate ===" -ForegroundColor Yellow
+            Write-Host "Review ./design/mockup-preview.png (or ./design/mockup.figcraft) and ./DESIGN_SPEC.md."
+            Write-Host "To approve and continue to Programmer & QC, run with: -ResumeFrom phase3"
+            exit 0
+        }
     }
 
     Assert-NonEmptyArtifacts -PhaseName "Phase 3 precondition" -Paths @("PRD.md", "TASKS.md", "DESIGN_SPEC.md")
@@ -318,7 +422,7 @@ try {
 
         Write-Host "=== [PHASE 4 - Iteration $i/$MaxRetries] QC Tester -> Automated Test & Audit ===" -ForegroundColor Cyan
         $qcRole = Get-Content -Raw -Encoding UTF8 ".agent/roles/qc.md"
-        $qcPrompt = "$qcRole`n`nRead ./PRD.md, ./TASKS.md, and ./DESIGN_SPEC.md. Write and run automated tests safely in terminal (no hanging servers or leaked ports), then write a fresh ./QA_REPORT.md ending with STATUS: PASS or STATUS: FAIL."
+        $qcPrompt = "$qcRole`n`nRead ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), and ./design/mockup-preview.png (if present). Write and run automated tests safely in terminal (no hanging servers or leaked ports), then write a fresh ./QA_REPORT.md ending with STATUS: PASS or STATUS: FAIL."
         Invoke-AgentStep -LogFile "$LogDir/phase4_iter$i.log" -PromptText $qcPrompt
         Assert-NonEmptyArtifacts -PhaseName "Phase 4 (Iteration $i)" -Paths @("QA_REPORT.md")
 
