@@ -19,9 +19,10 @@ agent_purnomo/
 │   │   ├── pm.md            # Senior Technical PM -> PRD.md & TASKS.md (dengan template skema)
 │   │   ├── uiux.md          # Principal UI/UX Designer -> FigCraft mockup & DESIGN_SPEC.md
 │   │   ├── programmer.md    # Senior Fullstack Engineer -> Kode, build, update [x] TASKS.md
-│   │   └── qc.md            # Lead QA Auditor -> Automated tests, safe cleanup, QA_REPORT.md
+│   │   ├── qc.md            # Lead QA Auditor -> Automated tests, safe cleanup, QA_REPORT.md
+│   │   └── deployer.md      # Release Engineer -> Gate Deploy Vercel via MCP vercel -> DEPLOY_REPORT.md
 │   ├── workflows/
-│   │   └── dev-team.md      # Slash-command orchestrator (/dev-team) alur 5 tahap dengan isolasi sub-agent
+│   │   └── dev-team.md      # Slash-command orchestrator (/dev-team) alur 6 tahap dengan isolasi sub-agent
 │   └── logs/                # (Auto-generated & gitignored) Log eksekusi, snapshot frozen & arsip QA
 ├── examples/
 │   └── sample-output/       # Contoh referensi output PRD, TASKS, DESIGN_SPEC, QA_REPORT
@@ -34,14 +35,15 @@ agent_purnomo/
 
 ---
 
-## 2. Alur 5 Tahap & Kontrak Keamanan Orkestrasi
+## 2. Alur 6 Tahap & Kontrak Keamanan Orkestrasi
 
-### Alur 5 Tahap (`/agent-purnomo` / `/dev-team`)
+### Alur 6 Tahap (`/agent-purnomo` / `/dev-team`)
 0. **Stage 0 — Deep Brainstorming (`brainstorming` skill):** Langsung aktif tanpa basa-basi pembuka. Agen wajib bertanya terus-menerus hingga yakin 100% pada 6 dimensi (tujuan, alur/fitur/out-of-scope, data/auth, edge case, platform/stack, definisi selesai) lalu menulis `./BRAINSTORM_SUMMARY.md` setelah user ACC.
 1. **Stage 1 — Image Referensi Pertama & Universal Style-Clone:** Minta **Image Referensi #1** (atau opsi **Skip / tanpa referensi**). Jika ada, jalankan `.agent/prompts/universal-style-clone.md` untuk mengekstrak *style DNA* ke `./design/STYLE_REFERENCE.md`.
 2. **Stage 2 — Phase 1 (`pm.md`):** Menghasilkan `./PRD.md` dan `./TASKS.md` berdasarkan `./BRAINSTORM_SUMMARY.md`.
 3. **Stage 3 — Phase 2 (`uiux.md`) + Gate ACC User:** Membangun mockup *high-fidelity* di **FigCraft** (`./design/mockup.figcraft` + `./design/mockup-preview.png`) dan `./DESIGN_SPEC.md` sesuai style reference. Pipeline **berhenti meminta ACC** (dan mendukung loop revisi desain) sebelum coding dimulai.
 4. **Stage 4 — Phase 3 & 4 (`programmer.md` ↔ `qc.md`):** Eksekusi implementasi & pengujian otomatis hingga lolos `STATUS: PASS` dan nol item `- [ ]` tersisa (maks 3 iterasi).
+5. **Stage 5 — Phase 5 (`deployer.md`) + Gate Deploy Vercel:** Hanya berjalan setelah `QA_REPORT.md` lolos `STATUS: PASS` dan pengguna menyetujui deploy melalui Gate Konfirmasi (`Preview`, `Production`, atau `Skip`). Deploy dilakukan melalui MCP `vercel` dan menghasilkan `./DEPLOY_REPORT.md` (`STATUS: DEPLOYED` / `STATUS: FAILED`).
 
 ### Kontrak Keamanan & Integritas
 1. **Cryptographic Spec-Freeze & Anti-Tamper Guard**: Setelah Phase 2, `PRD.md`, `DESIGN_SPEC.md`, `design/STYLE_REFERENCE.md`, `design/mockup.figcraft`, dan daftar kriteria di `TASKS.md` dikunci. Jika Programmer memodifikasi spesifikasi atau menghapus checkbox `- [ ]` pada Phase 3, runner otomatis memulihkannya.
@@ -96,7 +98,10 @@ chmod +x run-team.sh
 | `--agent-args "<args>"` | *(Python only)* | `""` | Argumen tambahan yang diteruskan ke CLI agent |
 | `--prompt-mode <mode>` | `-PromptMode <mode>` | `auto` | Pengiriman prompt: `auto`, `arg`, atau `stdin` |
 | `--max-retries <n>` | `-MaxRetries <n>` | `3` | Batas maksimum iterasi loop Phase 3–4 |
-| `--resume-from <phase>` | `-ResumeFrom <phase>` | `phase1` | Lanjutkan dari `phase1`, `phase2`, `phase3`, atau `phase4` |
+| `--resume-from <phase>` | `-ResumeFrom <phase>` | `phase1` | Lanjutkan dari `phase1`, `phase2`, `phase3`, `phase4`, atau `phase5` |
+| `--deploy-vercel <mode>` | `-DeployVercel <mode>` | `none` | Phase 5 deploy Vercel pasca QA PASS: `none`, `ask`, `preview`, atau `production` |
+| `--vercel-project <name>` | `-VercelProject <name>` | `""` | Nama atau ID project Vercel untuk Phase 5 |
+| `--vercel-team <team>` | `-VercelTeam <team>` | `""` | Team ID atau slug Vercel untuk Phase 5 |
 | `--timeout <sec>` | *(Python only)* | `1800` | Batas waktu eksekusi per fase (kill process tree) |
 | `--strict-sandbox` | *(Python only)* | `false` | Hapus env var token host sensitif sebelum spawn agen |
 | `--brainstorm-file <file>` | `-BrainstormFile <file>` | `""` | Path ke `BRAINSTORM_SUMMARY.md` hasil Stage 0 |

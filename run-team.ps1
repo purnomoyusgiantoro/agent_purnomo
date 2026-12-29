@@ -10,8 +10,15 @@ param(
     [ValidateRange(1, 20)]
     [int]$MaxRetries = 3,
 
-    [ValidateSet("phase1", "phase2", "phase3", "phase4")]
+    [ValidateSet("phase1", "phase2", "phase3", "phase4", "phase5")]
     [string]$ResumeFrom = "phase1",
+
+    [ValidateSet("none", "ask", "preview", "production")]
+    [string]$DeployVercel = "none",
+
+    [string]$VercelProject = "",
+
+    [string]$VercelTeam = "",
 
     [ValidateSet("auto", "arg", "stdin")]
     [string]$PromptMode = "auto",
@@ -30,6 +37,10 @@ param(
 $ErrorActionPreference = "Stop"
 $LogDir = ".agent/logs"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+if ($ResumeFrom -eq "phase5" -and $DeployVercel -eq "none") {
+    $DeployVercel = "ask"
+}
 
 if ($ResumeFrom -eq "phase1" -and [string]::IsNullOrWhiteSpace($Idea) -and [string]::IsNullOrWhiteSpace($BrainstormFile)) {
     Write-Error "Project idea or -BrainstormFile is required when starting from phase1. Example: .\run-team.ps1 -Idea 'Build a personal finance tracker'"
@@ -120,16 +131,18 @@ try {
         Ensure-GitIgnore -GitIgnorePath ".gitignore"
     }
 
-    $RoleFiles = @(
-        ".agent/roles/pm.md",
-        ".agent/roles/uiux.md",
-        ".agent/roles/programmer.md",
-        ".agent/roles/qc.md"
-    )
-    foreach ($rf in $RoleFiles) {
-        if (-not (Test-Path $rf) -or (Get-Item $rf).Length -eq 0) {
-            Write-Error "FATAL: Missing or empty role file: $rf"
-            exit 1
+    if ($ResumeFrom -ne "phase5") {
+        $RoleFiles = @(
+            ".agent/roles/pm.md",
+            ".agent/roles/uiux.md",
+            ".agent/roles/programmer.md",
+            ".agent/roles/qc.md"
+        )
+        foreach ($rf in $RoleFiles) {
+            if (-not (Test-Path $rf) -or (Get-Item $rf).Length -eq 0) {
+                Write-Error "FATAL: Missing or empty role file: $rf"
+                exit 1
+            }
         }
     }
 
@@ -201,6 +214,72 @@ try {
         }
         $lastLine = ($nonEmpty[-1]).Trim()
         return ($lastLine -eq "STATUS: PASS")
+    }
+
+    function Test-DeployPass {
+        if (-not (Test-Path "DEPLOY_REPORT.md") -or (Get-Item "DEPLOY_REPORT.md").Length -eq 0) {
+            return $false
+        }
+        $nonEmpty = @(Get-Content -Path "DEPLOY_REPORT.md" -Encoding UTF8 | Where-Object { $_.Trim() -ne "" })
+        if ($nonEmpty.Count -eq 0) {
+            return $false
+        }
+        $lastLine = ($nonEmpty[-1]).Trim()
+        return ($lastLine -eq "STATUS: DEPLOYED")
+    }
+
+    function Invoke-DeployPhase {
+        if (-not (Test-QaPass)) {
+            throw "FATAL: Phase 5 Vercel deploy blocked - ./QA_REPORT.md is missing or does not end with STATUS: PASS."
+        }
+        $target = $DeployVercel
+        if ($target -eq "ask") {
+            $choice = Read-Host "Deploy to Vercel? [p]review / [P]roduction / [s]kip (default: skip)"
+            if ($choice -eq "p" -or $choice -eq "preview") {
+                $target = "preview"
+            } elseif ($choice -eq "P" -or $choice -eq "prod" -or $choice -eq "production") {
+                $target = "production"
+            } else {
+                $target = "none"
+            }
+        }
+        if ($target -eq "none") {
+            Write-Host "=== [SKIP] Phase 5 Vercel deployment skipped by user. ===" -ForegroundColor Yellow
+            return $true
+        }
+        $deployerFile = ".agent/roles/deployer.md"
+        if (-not (Test-Path $deployerFile) -or (Get-Item $deployerFile).Length -eq 0) {
+            throw "FATAL: Missing or empty role file for deployer: $deployerFile"
+        }
+        if (Test-Path "DEPLOY_REPORT.md") {
+            Move-Item -Force "DEPLOY_REPORT.md" "$LogDir/DEPLOY_REPORT.before.md"
+        }
+        Write-Host "=== [PHASE 5] Release Engineer -> Vercel Deploy ($target) ===" -ForegroundColor Cyan
+        $depRole = Get-Content -Raw -Encoding UTF8 $deployerFile
+        $depParts = @(
+            $depRole,
+            "",
+            "Read ./QA_REPORT.md, ./PRD.md, ./TASKS.md, .env.example (if present), and project config files.",
+            "Deploy target: $target (use vercel MCP; omit target for preview, set target to production for production)."
+        )
+        if (-not [string]::IsNullOrWhiteSpace($VercelProject)) {
+            $depParts += "Vercel project name/ID: $VercelProject"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($VercelTeam)) {
+            $depParts += "Vercel team ID/slug: $VercelTeam"
+        }
+        $depParts += "Do not modify source code or specs. Write ./DEPLOY_REPORT.md ending strictly with STATUS: DEPLOYED or STATUS: FAILED."
+        $depPrompt = $depParts -join "`n"
+        Invoke-AgentStep -LogFile "$LogDir/phase5_deploy.log" -PromptText $depPrompt
+        Assert-NonEmptyArtifacts -PhaseName "Phase 5 (Vercel $target)" -Paths @("DEPLOY_REPORT.md")
+        Copy-Item -Force "DEPLOY_REPORT.md" "$LogDir/DEPLOY_REPORT.md"
+        Invoke-GitCheckpoint -Message "phase-5-vercel-$target"
+        if (Test-DeployPass) {
+            Write-Host "=== [SUCCESS] Vercel $target deployment completed! See ./DEPLOY_REPORT.md ===" -ForegroundColor Green
+            return $true
+        }
+        Write-Host "=== [FAIL] Vercel $target deployment failed. See ./DEPLOY_REPORT.md and $LogDir/phase5_deploy.log ===" -ForegroundColor Red
+        return $false
     }
 
     function Get-UncheckedTasks {
@@ -352,6 +431,11 @@ try {
         }
     }
 
+    if ($ResumeFrom -eq "phase5") {
+        $deployOk = Invoke-DeployPhase
+        if ($deployOk) { exit 0 } else { exit 1 }
+    }
+
     if ($ResumeFrom -eq "phase1") {
         Write-Host "=== [PHASE 1] Project Manager -> PRD.md & TASKS.md ===" -ForegroundColor Cyan
         $pmRole = Get-Content -Raw -Encoding UTF8 ".agent/roles/pm.md"
@@ -443,6 +527,10 @@ try {
 
         if ($qaOk) {
             Write-Host "=== [SUCCESS] Passed QC, Spec Integrity, and Backlog Gate on iteration $i! ===" -ForegroundColor Green
+            if ($DeployVercel -ne "none") {
+                $deployOk = Invoke-DeployPhase
+                if ($deployOk) { exit 0 } else { exit 1 }
+            }
             exit 0
         }
 

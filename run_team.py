@@ -24,6 +24,7 @@ ROLE_FILES = {
     "programmer": Path(".agent/roles/programmer.md"),
     "qc": Path(".agent/roles/qc.md"),
 }
+DEPLOYER_ROLE_FILE = Path(".agent/roles/deployer.md")
 
 DEFAULT_GITIGNORE_ENTRIES = [
     ".agent/logs/",
@@ -152,9 +153,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--resume-from",
-        choices=["phase1", "phase2", "phase3", "phase4"],
+        choices=["phase1", "phase2", "phase3", "phase4", "phase5"],
         default="phase1",
         help="Resume execution from a specific phase (default: phase1).",
+    )
+    parser.add_argument(
+        "--deploy-vercel",
+        choices=["none", "ask", "preview", "production"],
+        default="none",
+        help="Optional Phase 5 Vercel deployment after QA PASS (default: none).",
+    )
+    parser.add_argument(
+        "--vercel-project",
+        default="",
+        help="Optional Vercel project name or ID for Phase 5 deployment.",
+    )
+    parser.add_argument(
+        "--vercel-team",
+        default="",
+        help="Optional Vercel team ID or slug for Phase 5 deployment.",
     )
     parser.add_argument(
         "--timeout",
@@ -196,6 +213,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.resolved_idea = (args.idea_flag or args.idea).strip()
     args.resolved_brainstorm_file = args.brainstorm_file.strip()
     args.resolved_style_ref = args.style_ref.strip()
+    args.resolved_vercel_project = args.vercel_project.strip()
+    args.resolved_vercel_team = args.vercel_team.strip()
+    if args.resume_from == "phase5" and args.deploy_vercel == "none":
+        args.deploy_vercel = "ask"
     if args.max_retries < 1:
         parser.error("--max-retries must be >= 1")
     if args.timeout < 1:
@@ -722,6 +743,103 @@ def is_qa_pass(qa_path: Path) -> bool:
     return lines[-1] == "STATUS: PASS"
 
 
+def is_deploy_pass(deploy_path: Path = Path("DEPLOY_REPORT.md")) -> bool:
+    if not deploy_path.is_file() or deploy_path.stat().st_size == 0:
+        return False
+    lines = [ln.strip() for ln in deploy_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        return False
+    return lines[-1] == "STATUS: DEPLOYED"
+
+
+def prompt_deploy_gate() -> str:
+    """Interactive terminal gate before Phase 5 Vercel deployment."""
+    try:
+        choice = input(
+            "Deploy to Vercel? [p]review / [P]roduction / [s]kip (default: skip): "
+        ).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return "none"
+    if choice in ("p", "preview"):
+        return "preview"
+    if choice in ("P", "prod", "production"):
+        return "production"
+    return "none"
+
+
+def build_deployer_prompt(
+    role_text: str,
+    target: str,
+    project_name: str = "",
+    team: str = "",
+) -> str:
+    parts = [
+        role_text,
+        "",
+        "Read ./QA_REPORT.md, ./PRD.md, ./TASKS.md, .env.example (if present), and project config files.",
+        f"Deploy target: {target} (use `vercel` MCP; omit `target` for preview, set `target: \"production\"` for production).",
+    ]
+    if project_name:
+        parts.append(f"Vercel project name/ID: {project_name}")
+    if team:
+        parts.append(f"Vercel team ID/slug: {team}")
+    parts.append(
+        "Do not modify source code or specs. Write ./DEPLOY_REPORT.md ending strictly with STATUS: DEPLOYED or STATUS: FAILED."
+    )
+    return "\n".join(parts)
+
+
+def run_deploy_phase(args: argparse.Namespace, resolved_exec: str, enable_git: bool) -> bool:
+    """Execute Phase 5 Vercel deployment after confirming strict QA PASS."""
+    qa_path = Path("QA_REPORT.md")
+    if not is_qa_pass(qa_path):
+        raise SystemExit(
+            "FATAL: Phase 5 Vercel deploy blocked — ./QA_REPORT.md is missing or does not end with STATUS: PASS."
+        )
+
+    deploy_mode = getattr(args, "deploy_vercel", "none")
+    target = prompt_deploy_gate() if deploy_mode == "ask" else deploy_mode
+    if target == "none":
+        print("=== [SKIP] Phase 5 Vercel deployment skipped by user. ===")
+        return True
+
+    if not DEPLOYER_ROLE_FILE.is_file() or DEPLOYER_ROLE_FILE.stat().st_size == 0:
+        raise SystemExit(f"FATAL: Missing or empty role file for 'deployer': {DEPLOYER_ROLE_FILE}")
+
+    deploy_path = Path("DEPLOY_REPORT.md")
+    if deploy_path.exists():
+        shutil.move(str(deploy_path), str(LOG_DIR / "DEPLOY_REPORT.before.md"))
+
+    print(f"=== [PHASE 5] Release Engineer -> Vercel Deploy ({target}) ===")
+    deploy_prompt = build_deployer_prompt(
+        role_text=DEPLOYER_ROLE_FILE.read_text(encoding="utf-8"),
+        target=target,
+        project_name=getattr(args, "resolved_vercel_project", ""),
+        team=getattr(args, "resolved_vercel_team", ""),
+    )
+    run_agent(
+        args.agent,
+        resolved_exec,
+        deploy_prompt,
+        LOG_DIR / "phase5_deploy.log",
+        args.timeout,
+        f"Phase 5 (Vercel {target})",
+        args.prompt_mode,
+        args.agent_args,
+        args.strict_sandbox,
+    )
+    validate_artifact(deploy_path, f"Phase 5 (Vercel {target})", r"^STATUS:\s*(DEPLOYED|FAILED)\s*$")
+    shutil.copy2(deploy_path, LOG_DIR / "DEPLOY_REPORT.md")
+    git_checkpoint(f"phase-5-vercel-{target}", enable_git)
+
+    if is_deploy_pass(deploy_path):
+        print(f"=== [SUCCESS] Vercel {target} deployment completed! See ./DEPLOY_REPORT.md ===")
+        return True
+    print(f"=== [FAIL] Vercel {target} deployment failed. See ./DEPLOY_REPORT.md and {LOG_DIR}/phase5_deploy.log ===")
+    return False
+
+
 def append_backlog_gate_failure(qa_path: Path, unchecked: list[str]) -> None:
     """Downgrade a false PASS report when TASKS.md still contains unchecked acceptance criteria."""
     existing = qa_path.read_text(encoding="utf-8", errors="replace").rstrip()
@@ -749,6 +867,7 @@ def print_summary(passed: bool, iterations_run: int) -> None:
         "design/STYLE_REFERENCE.md",
         "design/mockup.figcraft",
         "design/mockup-preview.png",
+        "DEPLOY_REPORT.md",
     ):
         p = Path(optional_artifact)
         status = f"{p.stat().st_size} bytes" if p.is_file() else "(optional/skipped)"
@@ -759,8 +878,17 @@ def print_summary(passed: bool, iterations_run: int) -> None:
 
 
 def execute_pipeline(args: argparse.Namespace) -> int:
-    resolved_exec = ensure_prerequisites(args.agent)
     enable_git = not args.no_git
+    if args.resume_from == "phase5":
+        if not DEPLOYER_ROLE_FILE.is_file() or DEPLOYER_ROLE_FILE.stat().st_size == 0:
+            raise SystemExit(f"FATAL: Missing or empty role file for 'deployer': {DEPLOYER_ROLE_FILE}")
+        resolved_exec = resolve_agent_executable(args.agent)
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        deploy_ok = run_deploy_phase(args, resolved_exec, enable_git)
+        print_summary(deploy_ok, 0)
+        return 0 if deploy_ok else 1
+
+    resolved_exec = ensure_prerequisites(args.agent)
     stage_input_artifacts(
         brainstorm_file=getattr(args, "resolved_brainstorm_file", ""),
         style_ref=getattr(args, "resolved_style_ref", ""),
@@ -919,6 +1047,10 @@ def execute_pipeline(args: argparse.Namespace) -> int:
 
         if qa_ok:
             print(f"=== [SUCCESS] Passed QC, Spec Integrity, and Backlog Gate on iteration {i}! ===")
+            if getattr(args, "deploy_vercel", "none") != "none":
+                deploy_ok = run_deploy_phase(args, resolved_exec, enable_git)
+                print_summary(deploy_ok, iterations_run)
+                return 0 if deploy_ok else 1
             print_summary(True, iterations_run)
             return 0
 

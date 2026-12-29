@@ -4,6 +4,9 @@ set -euo pipefail
 AGENT_CMD="${AGENT_CMD:-agy}"
 MAX_RETRIES="${MAX_RETRIES:-3}"
 RESUME_FROM="phase1"
+DEPLOY_VERCEL="none"
+VERCEL_PROJECT=""
+VERCEL_TEAM=""
 TARGET_DIR=""
 BRAINSTORM_FILE=""
 STYLE_REF=""
@@ -21,7 +24,10 @@ Options:
   --target-dir <dir>         Target project directory (scaffolds .agent/ and .gitignore if missing)
   --agent <cmd>              CLI agent command to invoke (default: agy, or $AGENT_CMD)
   --max-retries <n>          Max Phase 3-4 iterations (default: 3)
-  --resume-from <phase>      Start from: phase1 | phase2 | phase3 | phase4 (default: phase1)
+  --resume-from <phase>      Start from: phase1 | phase2 | phase3 | phase4 | phase5 (default: phase1)
+  --deploy-vercel <mode>     Optional Phase 5 Vercel deploy: none | ask | preview | production (default: none)
+  --vercel-project <name>    Optional Vercel project name or ID for Phase 5 deployment
+  --vercel-team <team>       Optional Vercel team ID or slug for Phase 5 deployment
   --brainstorm-file <file>   Optional Stage 0 BRAINSTORM_SUMMARY.md path
   --style-ref <file>         Optional first reference image or style-spec .md path
   --pause-after-design       Stop cleanly after Phase 2 for user approval before coding
@@ -47,6 +53,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --resume-from)
       RESUME_FROM="${2:?Missing value for --resume-from}"
+      shift 2
+      ;;
+    --deploy-vercel)
+      DEPLOY_VERCEL="${2:?Missing value for --deploy-vercel}"
+      shift 2
+      ;;
+    --vercel-project)
+      VERCEL_PROJECT="${2:?Missing value for --vercel-project}"
+      shift 2
+      ;;
+    --vercel-team)
+      VERCEL_TEAM="${2:?Missing value for --vercel-team}"
       shift 2
       ;;
     --brainstorm-file)
@@ -95,12 +113,24 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$RESUME_FROM" in
-  phase1|phase2|phase3|phase4) ;;
+  phase1|phase2|phase3|phase4|phase5) ;;
   *)
-    echo "Invalid --resume-from value: $RESUME_FROM (expected phase1|phase2|phase3|phase4)" >&2
+    echo "Invalid --resume-from value: $RESUME_FROM (expected phase1|phase2|phase3|phase4|phase5)" >&2
     exit 1
     ;;
 esac
+
+case "$DEPLOY_VERCEL" in
+  none|ask|preview|production) ;;
+  *)
+    echo "Invalid --deploy-vercel value: $DEPLOY_VERCEL (expected none|ask|preview|production)" >&2
+    exit 1
+    ;;
+esac
+
+if [[ "$RESUME_FROM" == "phase5" && "$DEPLOY_VERCEL" == "none" ]]; then
+  DEPLOY_VERCEL="ask"
+fi
 
 if [[ "$RESUME_FROM" == "phase1" && -z "$IDEA" && -z "$BRAINSTORM_FILE" ]]; then
   echo "Error: Project idea or --brainstorm-file is required when starting from phase1." >&2
@@ -179,12 +209,14 @@ if [[ -n "$TARGET_DIR" ]]; then
   ensure_gitignore
 fi
 
-for req in .agent/roles/pm.md .agent/roles/uiux.md .agent/roles/programmer.md .agent/roles/qc.md; do
-  if [[ ! -s "$req" ]]; then
-    echo "FATAL: Missing or empty role file: $req" >&2
-    exit 1
-  fi
-done
+if [[ "$RESUME_FROM" != "phase5" ]]; then
+  for req in .agent/roles/pm.md .agent/roles/uiux.md .agent/roles/programmer.md .agent/roles/qc.md; do
+    if [[ ! -s "$req" ]]; then
+      echo "FATAL: Missing or empty role file: $req" >&2
+      exit 1
+    fi
+  done
+fi
 
 if ! command -v "$AGENT_CMD" >/dev/null 2>&1; then
   echo "FATAL: CLI command '$AGENT_CMD' not found in PATH." >&2
@@ -246,6 +278,72 @@ git_checkpoint() {
 is_qa_pass() {
   [[ -s QA_REPORT.md ]] || return 1
   awk 'NF{line=$0} END{gsub(/\r/,"",line); gsub(/^[ \t]+|[ \t]+$/,"",line); exit !(line=="STATUS: PASS")}' QA_REPORT.md
+}
+
+is_deploy_pass() {
+  [[ -s DEPLOY_REPORT.md ]] || return 1
+  awk 'NF{line=$0} END{gsub(/\r/,"",line); gsub(/^[ \t]+|[ \t]+$/,"",line); exit !(line=="STATUS: DEPLOYED")}' DEPLOY_REPORT.md
+}
+
+run_deploy_phase() {
+  if ! is_qa_pass; then
+    echo "FATAL: Phase 5 Vercel deploy blocked — ./QA_REPORT.md is missing or does not end with STATUS: PASS." >&2
+    exit 1
+  fi
+
+  local target="$DEPLOY_VERCEL"
+  if [[ "$target" == "ask" ]]; then
+    local choice=""
+    read -r -p "Deploy to Vercel? [p]review / [P]roduction / [s]kip (default: skip): " choice || true
+    case "$choice" in
+      p|preview) target="preview" ;;
+      P|prod|production) target="production" ;;
+      *) target="none" ;;
+    esac
+  fi
+
+  if [[ "$target" == "none" ]]; then
+    echo "=== [SKIP] Phase 5 Vercel deployment skipped by user. ==="
+    return 0
+  fi
+
+  if [[ ! -s .agent/roles/deployer.md ]]; then
+    echo "FATAL: Missing or empty role file for deployer: .agent/roles/deployer.md" >&2
+    exit 1
+  fi
+
+  if [[ -f DEPLOY_REPORT.md ]]; then
+    mv DEPLOY_REPORT.md "$LOG_DIR/DEPLOY_REPORT.before.md"
+  fi
+
+  echo "=== [PHASE 5] Release Engineer -> Vercel Deploy ($target) ==="
+  local deploy_prompt
+  deploy_prompt="$(cat .agent/roles/deployer.md)
+
+Read ./QA_REPORT.md, ./PRD.md, ./TASKS.md, .env.example (if present), and project config files.
+Deploy target: ${target} (use vercel MCP; omit target for preview, set target to production for production)."
+  if [[ -n "$VERCEL_PROJECT" ]]; then
+    deploy_prompt="${deploy_prompt}
+Vercel project name/ID: ${VERCEL_PROJECT}"
+  fi
+  if [[ -n "$VERCEL_TEAM" ]]; then
+    deploy_prompt="${deploy_prompt}
+Vercel team ID/slug: ${VERCEL_TEAM}"
+  fi
+  deploy_prompt="${deploy_prompt}
+Do not modify source code or specs. Write ./DEPLOY_REPORT.md ending strictly with STATUS: DEPLOYED or STATUS: FAILED."
+
+  run_agent "$LOG_DIR/phase5_deploy.log" "$deploy_prompt"
+  require_non_empty "Phase 5 (Vercel $target)" DEPLOY_REPORT.md
+  cp DEPLOY_REPORT.md "$LOG_DIR/DEPLOY_REPORT.md"
+  git_checkpoint "phase-5-vercel-${target}"
+
+  if is_deploy_pass; then
+    echo "=== [SUCCESS] Vercel $target deployment completed! See ./DEPLOY_REPORT.md ==="
+    return 0
+  fi
+  echo "=== [FAIL] Vercel $target deployment failed. See ./DEPLOY_REPORT.md and $LOG_DIR/phase5_deploy.log ==="
+  return 1
 }
 
 count_unchecked_tasks() {
@@ -429,6 +527,13 @@ $UIUX_CONTEXT"
   fi
 fi
 
+if [[ "$RESUME_FROM" == "phase5" ]]; then
+  if run_deploy_phase; then
+    exit 0
+  fi
+  exit 1
+fi
+
 require_non_empty "Phase 3 precondition" PRD.md TASKS.md DESIGN_SPEC.md
 freeze_specs
 
@@ -471,6 +576,12 @@ Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if pre
 
   if [[ "$QA_OK" == true ]]; then
     echo "=== [SUCCESS] Passed QC, Spec Integrity, and Backlog Gate on iteration $i! ==="
+    if [[ "$DEPLOY_VERCEL" != "none" ]]; then
+      if run_deploy_phase; then
+        exit 0
+      fi
+      exit 1
+    fi
     exit 0
   fi
 

@@ -71,6 +71,12 @@ elif "Lead QA Automation Engineer" in prompt:
             "# QA Report\n\nAll tests passed.\n\nSTATUS: PASS\n",
             encoding="utf-8",
         )
+elif "Release & Deployment Engineer" in prompt:
+    Path(".mock_last_deploy_prompt.txt").write_text(prompt, encoding="utf-8")
+    Path("DEPLOY_REPORT.md").write_text(
+        "# Vercel Deployment Report\n\nLive URL: https://mock-app.vercel.app\n\nSTATUS: DEPLOYED\n",
+        encoding="utf-8",
+    )
 else:
     sys.stderr.write("Unknown role prompt\n")
     sys.exit(2)
@@ -438,8 +444,168 @@ class RunTeamUnitTests(unittest.TestCase):
 
     def test_repo_prompts_and_roles_exist(self) -> None:
         self.assertTrue((ROOT / ".agent" / "prompts" / "universal-style-clone.md").is_file())
-        for role in ("pm.md", "uiux.md", "programmer.md", "qc.md"):
+        for role in ("pm.md", "uiux.md", "programmer.md", "qc.md", "deployer.md"):
             self.assertTrue((ROOT / ".agent" / "roles" / role).is_file())
+
+    def test_is_deploy_pass_strict_last_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = Path(tmp) / "DEPLOY_REPORT.md"
+            rep.write_text("Previous line said STATUS: DEPLOYED\n\nSTATUS: FAILED\n\n", encoding="utf-8")
+            self.assertFalse(run_team.is_deploy_pass(rep))
+
+            rep.write_text("# Deploy Report\n\nURL: https://example.vercel.app\nSTATUS: DEPLOYED  \r\n\n", encoding="utf-8")
+            self.assertTrue(run_team.is_deploy_pass(rep))
+
+    def test_end_to_end_pipeline_with_vercel_preview_deploy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "pm.md").write_text("Senior Technical Project Manager", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "uiux.md").write_text("Principal Product UI/UX Designer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "programmer.md").write_text("Senior Fullstack Software Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "qc.md").write_text("Lead QA Automation Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "deployer.md").write_text("Release & Deployment Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("workflow", encoding="utf-8")
+
+            wrapper = _write_mock_wrapper(tmp_path)
+            target_project = tmp_path / "deploy_project"
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(template_dir)
+                rc = run_team.main(
+                    [
+                        "--target-dir",
+                        str(target_project),
+                        "--agent",
+                        str(wrapper),
+                        "--deploy-vercel",
+                        "preview",
+                        "--vercel-project",
+                        "demo-app",
+                        "--vercel-team",
+                        "my-team",
+                        "--no-git",
+                        "Build and deploy app",
+                    ]
+                )
+            finally:
+                os.chdir(orig_cwd)
+
+            self.assertEqual(rc, 0)
+            self.assertTrue(run_team.is_qa_pass(target_project / "QA_REPORT.md"))
+            self.assertTrue(run_team.is_deploy_pass(target_project / "DEPLOY_REPORT.md"))
+            deploy_prompt = (target_project / ".mock_last_deploy_prompt.txt").read_text(encoding="utf-8")
+            self.assertIn("Deploy target: preview", deploy_prompt)
+            self.assertIn("demo-app", deploy_prompt)
+            self.assertIn("my-team", deploy_prompt)
+
+    def test_resume_from_phase5_requires_qa_pass_and_deploys_production(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "deployer.md").write_text("Release & Deployment Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("workflow", encoding="utf-8")
+
+            wrapper = _write_mock_wrapper(tmp_path)
+            target_project = tmp_path / "prod_project"
+            target_project.mkdir()
+            (target_project / "QA_REPORT.md").write_text("# QA\n\nSTATUS: FAIL\n", encoding="utf-8")
+
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(template_dir)
+                with self.assertRaises(SystemExit) as ctx:
+                    run_team.main(
+                        [
+                            "--target-dir",
+                            str(target_project),
+                            "--agent",
+                            str(wrapper),
+                            "--resume-from",
+                            "phase5",
+                            "--deploy-vercel",
+                            "production",
+                            "--no-git",
+                        ]
+                    )
+                self.assertIn("STATUS: PASS", str(ctx.exception))
+
+                (target_project / "QA_REPORT.md").write_text("# QA\n\nAll good.\n\nSTATUS: PASS\n", encoding="utf-8")
+                rc = run_team.main(
+                    [
+                        "--target-dir",
+                        str(target_project),
+                        "--agent",
+                        str(wrapper),
+                        "--resume-from",
+                        "phase5",
+                        "--deploy-vercel",
+                        "production",
+                        "--no-git",
+                    ]
+                )
+            finally:
+                os.chdir(orig_cwd)
+
+            self.assertEqual(rc, 0)
+            self.assertTrue(run_team.is_deploy_pass(target_project / "DEPLOY_REPORT.md"))
+            deploy_prompt = (target_project / ".mock_last_deploy_prompt.txt").read_text(encoding="utf-8")
+            self.assertIn("Deploy target: production", deploy_prompt)
+
+    def test_deploy_vercel_ask_gate_skip_and_preview(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "deployer.md").write_text("Release & Deployment Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("workflow", encoding="utf-8")
+
+            wrapper = _write_mock_wrapper(tmp_path)
+            target_project = tmp_path / "ask_project"
+            target_project.mkdir()
+            (target_project / "QA_REPORT.md").write_text("# QA\n\nSTATUS: PASS\n", encoding="utf-8")
+
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(template_dir)
+                with mock.patch("builtins.input", return_value="s"):
+                    rc_skip = run_team.main(
+                        [
+                            "--target-dir",
+                            str(target_project),
+                            "--agent",
+                            str(wrapper),
+                            "--resume-from",
+                            "phase5",
+                            "--no-git",
+                        ]
+                    )
+                self.assertEqual(rc_skip, 0)
+                self.assertFalse((target_project / "DEPLOY_REPORT.md").exists())
+
+                with mock.patch("builtins.input", return_value="p"):
+                    rc_prev = run_team.main(
+                        [
+                            "--target-dir",
+                            str(target_project),
+                            "--agent",
+                            str(wrapper),
+                            "--resume-from",
+                            "phase5",
+                            "--no-git",
+                        ]
+                    )
+                self.assertEqual(rc_prev, 0)
+                self.assertTrue(run_team.is_deploy_pass(target_project / "DEPLOY_REPORT.md"))
+            finally:
+                os.chdir(orig_cwd)
 
     def test_powershell_runner_is_pure_ascii(self) -> None:
         ps_text = (ROOT / "run-team.ps1").read_text(encoding="utf-8")
