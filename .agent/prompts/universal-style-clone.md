@@ -1,89 +1,109 @@
-# Universal Style-Clone Prompt (Image Referensi Pertama)
+# Universal Style-Clone Prompt (STYLE ONLY — Zero Layout Cloning)
 
-Analisis **image referensi pertama** (`Image Referensi #1`) yang diberikan pengguna dan duplikasi **gaya visual (style DNA)**-nya secara setia untuk diterapkan pada produk/konten hasil brainstorming.
+Analisis gambar referensi yang diberikan pengguna dan ekstrak **gaya visual (Style DNA)**-nya secara eksak tanpa pernah meniru struktur tampilan, grid, posisi komponen, atau kontennya.
 
-## Aturan Inti
-1. **Duplikat STYLE, BUKAN konten:**
-   - Salin estetika visual, palet warna, tipografi, proporsi, radius, elevasi, dan karakter komponen dari **image referensi pertama**.
-   - **Jangan** menyalin nama brand, copywriting, teks contoh, domain bisnis, logo, atau fitur tak relevan dari image referensi. Seluruh teks, brand, fitur, data, dan struktur halaman wajib 100% mengikuti hasil brainstorming (`./BRAINSTORM_SUMMARY.md` dan `./PRD.md`).
-   - Jika pengguna memberikan lebih dari satu image referensi, **Image Referensi #1** tetap menjadi *source of truth* utama untuk **style DNA**. Image ke-2 dan seterusnya hanya menjadi petunjuk pelengkap detail/layout jika diminta.
-2. **Ekstraksi Token Visual Eksak:**
-   - Simpan hasil ekstraksi ke `./design/STYLE_REFERENCE.md` menggunakan format skema di bawah ini.
-   - Hindari deskripsi kabur ("modern", "bagus", "elegan" tanpa nilai konkret). Tuliskan kode `#RRGGBB` / `#RRGGBBAA`, skala piksel, bobot font, radius, dan aturan konkret.
-3. **Jembatan Langsung ke FigCraft:**
-   - Pastikan setiap token dapat langsung dipetakan ke properti FigCraft (`fills`, `stroke`, `strokeWeight`, `cornerRadius`, `effects`, `padding`, `gap`, `fontFamily`, `fontStyle`, `fontSize`).
+## Aturan Inti (WAJIB)
+1. **Hard Decoupling — STYLE ONLY, ZERO LAYOUT CLONING:**
+   - **BOLEH disalin (Sensory Style Grammar):** palet warna semantik, kontras & temperatur warna, karakter material permukaan (*matte*, *paper*, *gloss*, *refractive glass*), arah cahaya & elevasi, pasangan tipografi + rasio skala, disiplin radius & ketebalan border, *motion feel*, dan **art direction foto/aset**.
+   - **DILARANG disalin (Layout & Konten):** jumlah/posisi kolom, struktur hero (*split kiri-kanan*, *3 kolom*, posisi badge/tombol), urutan section, tata letak navbar, bentuk grid kartu, nama brand, logo, copywriting, atau objek/domain bisnis dari gambar referensi.
+   - Seluruh struktur halaman, navigasi, dan komposisi section **WAJIB** dirancang murni dari `./PRD.md` ke `./design/IA_BLUEPRINT.md` tanpa melihat susunan layout gambar referensi.
+2. **Mode Multi-Referensi (Synthesize by Role):**
+   - **Single Reference:** 1 gambar menjadi sumber Style DNA tunggal (`./design/tokens.json`).
+   - **Multi-Reference Role Split:** Jika pengguna memberi beberapa gambar untuk 1 desain, tetapkan peran masing-masing secara eksplisit (misal: `Ref #1` = Material & Lighting, `Ref #2` = Typography, `Ref #3` = Surface/Glass Effect) — jangan mencampur layout-nya.
+   - **Multi-Theme Variants:** Jika pengguna meminta tema terpisah per gambar referensi, buat 1 file token komputabel per tema (`./design/tokens.<theme>.json`) + 1 file utama `./design/tokens.json`.
+3. **Art Direction Aset Visual (Anti-Screenshot Jomplang):**
+   - Catat aturan pencahayaan, temperatur warna, dan gaya gambar/3D/ilustrasi agar setiap aset visual hero pada produk akhir menyatu dengan palet & mood tema.
+   - **Dilarang** menempelkan screenshot mentah yang warna/temanya bertabrakan (misal: kotak screenshot gelap kontras tinggi di atas kanvas terang atmosferik).
+4. **Dual Output Contract (Prosa + Token Komputabel):**
+   - Wajib menghasilkan **DUA** artefak sekaligus:
+     1. `./design/STYLE_REFERENCE.md` — panduan Style DNA, Dials (`ENERGY` / `RHYTHM` / `MOTION`), Art Direction Aset, dan guardrail Anti-Layout-Clone.
+     2. `./design/tokens.json` — kontrak token W3C-style yang siap dikonsumsi langsung oleh FigCraft, CSS Custom Properties, dan Tailwind CSS (mencegah *token drift*).
 
 ---
 
-## Template Output Wajib: `./design/STYLE_REFERENCE.md`
+## Template Output 1: `./design/STYLE_REFERENCE.md`
 
 ```markdown
-# Style Reference DNA
+# Style Reference DNA (Style Only — Zero Layout Cloning)
 
-## 1. Source Reference
-- **Image Referensi #1:** `<path file atau catatan lampiran chat>`
-- **Visual Vibe (2–3 kata kunci):** ... *(contoh: dark obsidian fintech, Swiss editorial minimal, soft pastel bento, glassmorphism, brutalist)*
+## 1. Source Reference & Synthesis Mode
+- **Mode:** `single` | `multi-role-synthesis` | `multi-theme`
+- **Daftar Referensi & Peran:**
+  - `Ref #1` (`<path/lampiran>`): `<peran style, mis. material & lighting>`
+  - *(opsional)* `Ref #2`: `<peran style, mis. typography>`
+- **Visual Vibe (2-3 kata kunci):** ...
 - **Theme Mode:** `dark` | `light` | `mixed`
-- **Catatan Referensi Tambahan (jika ada):** ...
+- **Dials (1=Calm, 2=Balanced, 3=Bold):** `ENERGY: ...` / `RHYTHM: ...` / `MOTION: ...`
 
-## 2. Color System (Exact Hex)
-- **Canvas / Background:** `#...`
-- **Surface / Card:** `#...`
-- **Elevated Surface / Hover:** `#...`
-- **Hairline / Border (termasuk opacity):** `#...` (`strokeWeight`: `1px`, `strokeAlign`: `inside`)
-- **Text Primary:** `#...`
-- **Text Secondary / Muted:** `#...`
-- **Primary Accent:** `#...`
-- **Secondary Accent:** `#...`
+## 2. Color & Surface Material System
+- **Canvas / Background:** `#...` *(alasan penggunaan & temperatur warna)*
+- **Surface / Card Material:** `matte solid` | `crisp paper` | `tinted tonal` | `refractive glass` — `#...`
+- **Elevated / Active Surface:** `#...`
+- **Hairline / Border:** `#...` (`1px`, `inside`)
+- **Text Primary / Muted (WCAG AA >= 4.5:1):** `#...` / `#...`
+- **Primary Accent (dipakai selektif):** `#...`
 - **Semantic (Success / Warning / Error):** `#...` / `#...` / `#...`
-- **Gradient Policy:** *(none / tonal same-hue / multi-stop, lengkap dengan sudut/arah & hex stop jika ada pada referensi)*
+- **Lighting & Gradient Policy:** *(arah cahaya, radial studio / sky mist / none, beserta alasan hierarki)*
 
 ## 3. Typography DNA
-- **Kategori Font Referensi:** *(geometric sans / neo-grotesk / editorial serif / monospace)*
-- **Matched Installed Font Family:** `<hasil cek text.fonts>`
-- **Allowed Installed Styles:** `<contoh: Regular, SemiBold, Bold — jangan pakai style yang tidak terpasang>`
-- **Size Scale (maks 5 ukuran):**
-  - Hero / KPI: `...px` (`...`, tracking `...`)
-  - H1 / Section Title: `...px` (`...`)
-  - H2 / Card Title: `...px` (`...`)
-  - Body / Item: `...px` (`...`)
-  - Caption / Meta: `...px` (`...`)
-- **Perlakuan Angka:** `tnum` (tabular numerals) | `normal`
+- **Pairing Karakter:** Display `<kategori>` + Body `<kategori>` + *(opsional)* Editorial/Mono `<kategori>`
+- **Matched Fonts (Web & FigCraft `text.fonts`):** ...
+- **Allowed Installed Styles:** ... *(jangan memakai style yang tidak terpasang)*
+- **Type Scale (maks 5-6 ukuran):** Hero, H1, H2, Body, Caption
+- **Numeric Treatment:** `tabular-nums` | `normal`
 
 ## 4. Geometry, Spacing & Elevation
-- **Corner Radius Tokens (kelipatan 4 atau pill):**
-  - Outer Frame / Container: `...px`
-  - Card / Surface: `...px`
-  - Button / Input / Tile: `...px`
-  - Badge / Pill / Chip: `100px`
+- **Radius Tokens (kelipatan 4px / pill selektif):** Outer, Card, Control, Pill
 - **Density:** `compact` | `balanced` | `airy`
-- **Spacing Grid:** `4px` / `8px` *(padding halaman, padding card, gap antar section, gap antar item)*
-- **Shadow / Elevation / Blur:** *(none / subtle hairline / soft dropShadow `[0, y]` radius `r` warna `#RRGGBBAA`)*
+- **Spacing Scale:** `4px` / `8px` grid
+- **Shadow / Blur Policy (Dose Cap):** *(di elemen mana shadow/blur boleh muncul — bukan global)*
 
-## 5. Component & Icon Grammar
-- **Buttons / CTAs:** *(solid / outline / tonal / pill / gradient, tinggi, radius)*
-- **Cards:** *(flat border / elevated shadow / translucent, struktur header & body)*
-- **Inputs:** *(background, border, radius, placeholder contrast)*
-- **Pills / Badges:** *(tinted background + semantic text + hairline border)*
-- **Navigation Pattern:** *(bottom nav bar / sidebar / top nav bar, indikator state aktif)*
-- **Icons:** *(thin stroke weight `1.5–2px` / duotone / filled chip dengan background tint)*
-- **Charts / Data-Viz (jika ada):** *(rounded bar / line / ring, warna peak vs inactive)*
+## 5. Asset & Photography Art Direction
+- **Arah Cahaya & Mood Aset Hero:** ...
+- **Color Grading / Backdrop Aset:** ...
+- **Aturan Keselarasan:** *Generate/grade aset hero khusus untuk domain produk agar menyatu dengan kanvas; larang menempel screenshot mentah yang bertabrakan tema.*
 
-## 6. FigCraft Translation Rules
-- Selalu set `fill: "none"` secara eksplisit pada semua frame wrapper/container transparan (default `create_node` frame di FigCraft adalah `#FFFFFF`).
-- Cek daftar font & style terpasang dengan `text.fonts` sebelum membuat layer teks.
-- Selaraskan seluruh `padding`, `gap`, dan `cornerRadius` ke grid `4px` agar lolos `design.audit`.
-- Pastikan tinggi konten tidak melebihi frame root (zero `layout.clipped` overflow).
-- Verifikasi visual dengan `screenshot` (`scale: 2`) dan `design.audit` (`scope: "page"`), perbaiki seluruh temuan `high`/`medium` sebelum menyerahkan preview.
-
-## 7. Do / Don't Guardrails
-### Do (3 ciri khas yang wajib dipertahankan)
+## 6. Anti-Layout-Clone Guardrails
+### Do (3 ciri STYLE yang wajib dipertahankan)
 1. ...
 2. ...
 3. ...
 
-### Don't (3 hal yang dilarang — anti-AI-slop & anti-drift)
-1. ...
-2. ...
-3. ...
+### Don't (Struktur dari referensi yang DILARANG ditiru + anti-AI-slop)
+1. Jangan meniru susunan kolom / hero split / urutan section / posisi badge dari referensi.
+2. Jangan meniru objek, brand, atau domain bisnis dari referensi.
+3. Jangan meng-hardcode warna/font liar di luar `./design/tokens.json`.
+```
+
+---
+
+## Template Output 2: `./design/tokens.json`
+
+```json
+{
+  "meta": {
+    "name": "<product-or-theme-name>",
+    "mode": "dark | light",
+    "dials": { "energy": 2, "rhythm": 2, "motion": 1 }
+  },
+  "color": {
+    "bg": { "canvas": "#...", "subtle": "#..." },
+    "surface": { "default": "#...", "elevated": "#...", "glass": "rgba(...)" },
+    "border": { "default": "rgba(...)", "strong": "rgba(...)" },
+    "ink": { "primary": "#...", "muted": "#...", "inverse": "#..." },
+    "accent": { "primary": "#...", "onPrimary": "#..." },
+    "semantic": { "success": "#...", "warning": "#...", "error": "#..." }
+  },
+  "typography": {
+    "display": { "family": "...", "weight": 700, "tracking": "-0.025em" },
+    "body": { "family": "...", "weight": 400, "lineHeight": 1.6 },
+    "accent": { "family": "...", "style": "normal | italic" },
+    "mono": { "family": "..." },
+    "scale": { "hero": "clamp(...)", "h2": "...", "body": "1rem", "caption": "0.75rem" }
+  },
+  "radius": { "outer": "24px", "card": "20px", "control": "12px", "pill": "9999px" },
+  "spacing": { "unit": "4px", "card": "24px", "section": "80px" },
+  "elevation": { "card": "none", "focus": "..." },
+  "motion": { "easing": "cubic-bezier(0.22, 1, 0.36, 1)", "duration": "220ms" }
+}
 ```

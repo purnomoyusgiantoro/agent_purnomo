@@ -71,6 +71,20 @@ elif "Lead QA Automation Engineer" in prompt:
             "# QA Report\n\nAll tests passed.\n\nSTATUS: PASS\n",
             encoding="utf-8",
         )
+elif "Principal Visual Design Critic" in prompt:
+    state_file = Path(".mock_vc_runs")
+    runs = int(state_file.read_text(encoding="utf-8")) + 1 if state_file.is_file() else 1
+    state_file.write_text(str(runs), encoding="utf-8")
+    if runs == 1:
+        Path("VISUAL_AUDIT.md").write_text(
+            "# Visual Audit\n\n### VBUG-01: Right-edge clipping at 1024px\n- **Severity:** `P0`\n- **Viewport / Theme:** `1024x768`\n\nSTATUS: FAIL\n",
+            encoding="utf-8",
+        )
+    else:
+        Path("VISUAL_AUDIT.md").write_text(
+            "# Visual Audit\n\nTotal Score: 94/100 (0 P0 defects).\n\nSTATUS: PASS\n",
+            encoding="utf-8",
+        )
 elif "Release & Deployment Engineer" in prompt:
     Path(".mock_last_deploy_prompt.txt").write_text(prompt, encoding="utf-8")
     Path("DEPLOY_REPORT.md").write_text(
@@ -444,8 +458,94 @@ class RunTeamUnitTests(unittest.TestCase):
 
     def test_repo_prompts_and_roles_exist(self) -> None:
         self.assertTrue((ROOT / ".agent" / "prompts" / "universal-style-clone.md").is_file())
-        for role in ("pm.md", "uiux.md", "programmer.md", "qc.md", "deployer.md"):
+        for role in ("pm.md", "uiux.md", "programmer.md", "qc.md", "visual-critic.md", "deployer.md"):
             self.assertTrue((ROOT / ".agent" / "roles" / role).is_file())
+
+    def test_is_visual_pass_and_extract_visual_defects(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = Path(tmp) / "VISUAL_AUDIT.md"
+            rep.write_text(
+                "# Visual Audit\n### VBUG-01: Hero asset clash\n- **Severity:** `P0`\n- **Viewport:** `1440x900`\nSTATUS: FAIL\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(run_team.is_visual_pass(rep))
+            defects = run_team.extract_visual_defects(rep)
+            self.assertIn("### VBUG-01: Hero asset clash", defects)
+            self.assertTrue(any("P0" in line for line in defects))
+
+            rep.write_text("# Visual Audit\nScore: 92/100\n\nSTATUS: PASS  \r\n\n", encoding="utf-8")
+            self.assertTrue(run_team.is_visual_pass(rep))
+
+    def test_spec_integrity_protects_tokens_json_and_ia_blueprint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            design_dir = p / "design"
+            design_dir.mkdir()
+            prd = p / "PRD.md"
+            design = p / "DESIGN_SPEC.md"
+            tasks = p / "TASKS.md"
+            tokens = design_dir / "tokens.json"
+            ia = design_dir / "IA_BLUEPRINT.md"
+
+            prd.write_text("# PRD\n", encoding="utf-8")
+            design.write_text("# Design\n", encoding="utf-8")
+            tasks.write_text("# Tasks\n### TASK-01: Build\n- [ ] Done\n", encoding="utf-8")
+            original_tokens = '{\n  "color": { "bg": { "canvas": "#141210" } }\n}\n'
+            original_ia = "# Organic IA Blueprint\n1. Hero\n2. Pricing\n"
+            tokens.write_text(original_tokens, encoding="utf-8")
+            ia.write_text(original_ia, encoding="utf-8")
+
+            snap = run_team.capture_spec_snapshot(prd, design, tasks, tokens_path=tokens, ia_path=ia)
+
+            tokens.write_text("{}", encoding="utf-8")
+            ia.write_text("# Cloned layout\n", encoding="utf-8")
+
+            warnings = run_team.enforce_spec_integrity(snap, prd, design, tasks, tokens_path=tokens, ia_path=ia)
+            self.assertEqual(len(warnings), 2)
+            self.assertEqual(tokens.read_text(encoding="utf-8"), original_tokens)
+            self.assertEqual(ia.read_text(encoding="utf-8"), original_ia)
+
+    def test_end_to_end_pipeline_with_visual_critic_retry_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            template_dir = tmp_path / "template_repo"
+            (template_dir / ".agent" / "roles").mkdir(parents=True)
+            (template_dir / ".agent" / "workflows").mkdir(parents=True)
+            (template_dir / ".agent" / "roles" / "pm.md").write_text("Senior Technical Project Manager", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "uiux.md").write_text("Principal Product UI/UX Designer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "programmer.md").write_text("Senior Fullstack Software Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "qc.md").write_text("Lead QA Automation Engineer", encoding="utf-8")
+            (template_dir / ".agent" / "roles" / "visual-critic.md").write_text("Principal Visual Design Critic", encoding="utf-8")
+            (template_dir / ".agent" / "workflows" / "dev-team.md").write_text("workflow", encoding="utf-8")
+
+            wrapper = _write_mock_wrapper(tmp_path)
+            target_project = tmp_path / "visual_project"
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(template_dir)
+                rc = run_team.main(
+                    [
+                        "--target-dir",
+                        str(target_project),
+                        "--agent",
+                        str(wrapper),
+                        "--max-retries",
+                        "3",
+                        "--visual-critic",
+                        "--no-git",
+                        "Build studio web app",
+                    ]
+                )
+            finally:
+                os.chdir(orig_cwd)
+
+            self.assertEqual(rc, 0)
+            self.assertTrue(run_team.is_qa_pass(target_project / "QA_REPORT.md"))
+            self.assertTrue(run_team.is_visual_pass(target_project / "VISUAL_AUDIT.md"))
+            self.assertTrue((target_project / ".agent" / "logs" / "VISUAL_AUDIT.before-iter3.md").is_file())
+            retry_prompt = (target_project / ".mock_last_prog_prompt.txt").read_text(encoding="utf-8")
+            self.assertIn("VBUG-01", retry_prompt)
+            self.assertIn("1024px", retry_prompt)
 
     def test_is_deploy_pass_strict_last_line(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

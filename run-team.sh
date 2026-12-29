@@ -11,6 +11,7 @@ TARGET_DIR=""
 BRAINSTORM_FILE=""
 STYLE_REF=""
 PAUSE_AFTER_DESIGN=false
+VISUAL_CRITIC=false
 ALLOW_INCOMPLETE_TASKS=false
 ENABLE_GIT=true
 IDEA=""
@@ -31,6 +32,7 @@ Options:
   --brainstorm-file <file>   Optional Stage 0 BRAINSTORM_SUMMARY.md path
   --style-ref <file>         Optional first reference image or style-spec .md path
   --pause-after-design       Stop cleanly after Phase 2 for user approval before coding
+  --visual-critic            Run Phase 4B Visual Design Critic audit (1440/1024/390px) after QA PASS
   --allow-incomplete-tasks   Accept STATUS: PASS even if unchecked '- [ ]' remain in TASKS.md
   --no-git                   Disable automatic Git init and phase checkpoint commits
   -h, --help                 Show this help message
@@ -77,6 +79,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --pause-after-design)
       PAUSE_AFTER_DESIGN=true
+      shift
+      ;;
+    --visual-critic)
+      VISUAL_CRITIC=true
       shift
       ;;
     --allow-incomplete-tasks)
@@ -280,6 +286,11 @@ is_qa_pass() {
   awk 'NF{line=$0} END{gsub(/\r/,"",line); gsub(/^[ \t]+|[ \t]+$/,"",line); exit !(line=="STATUS: PASS")}' QA_REPORT.md
 }
 
+is_visual_pass() {
+  [[ -s VISUAL_AUDIT.md ]] || return 1
+  awk 'NF{line=$0} END{gsub(/\r/,"",line); gsub(/^[ \t]+|[ \t]+$/,"",line); exit !(line=="STATUS: PASS")}' VISUAL_AUDIT.md
+}
+
 is_deploy_pass() {
   [[ -s DEPLOY_REPORT.md ]] || return 1
   awk 'NF{line=$0} END{gsub(/\r/,"",line); gsub(/^[ \t]+|[ \t]+$/,"",line); exit !(line=="STATUS: DEPLOYED")}' DEPLOY_REPORT.md
@@ -367,10 +378,20 @@ freeze_specs() {
   cp DESIGN_SPEC.md "$LOG_DIR/DESIGN_SPEC.frozen.md"
   cp TASKS.md "$LOG_DIR/TASKS.frozen.md"
   HAS_FROZEN_STYLE_REF=false
+  HAS_FROZEN_TOKENS=false
+  HAS_FROZEN_IA=false
   HAS_FROZEN_MOCKUP=false
   if [[ -f design/STYLE_REFERENCE.md ]]; then
     cp design/STYLE_REFERENCE.md "$LOG_DIR/STYLE_REFERENCE.frozen.md"
     HAS_FROZEN_STYLE_REF=true
+  fi
+  if [[ -f design/tokens.json ]]; then
+    cp design/tokens.json "$LOG_DIR/tokens.frozen.json"
+    HAS_FROZEN_TOKENS=true
+  fi
+  if [[ -f design/IA_BLUEPRINT.md ]]; then
+    cp design/IA_BLUEPRINT.md "$LOG_DIR/IA_BLUEPRINT.frozen.md"
+    HAS_FROZEN_IA=true
   fi
   if [[ -f design/mockup.figcraft ]]; then
     cp design/mockup.figcraft "$LOG_DIR/mockup.frozen.figcraft"
@@ -392,6 +413,16 @@ enforce_spec_integrity() {
     echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/STYLE_REFERENCE.md to frozen snapshot ==="
     mkdir -p design
     cp "$LOG_DIR/STYLE_REFERENCE.frozen.md" design/STYLE_REFERENCE.md
+  fi
+  if [[ "$HAS_FROZEN_TOKENS" == true ]] && ! cmp -s design/tokens.json "$LOG_DIR/tokens.frozen.json" 2>/dev/null; then
+    echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/tokens.json to frozen snapshot ==="
+    mkdir -p design
+    cp "$LOG_DIR/tokens.frozen.json" design/tokens.json
+  fi
+  if [[ "$HAS_FROZEN_IA" == true ]] && ! cmp -s design/IA_BLUEPRINT.md "$LOG_DIR/IA_BLUEPRINT.frozen.md" 2>/dev/null; then
+    echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/IA_BLUEPRINT.md to frozen snapshot ==="
+    mkdir -p design
+    cp "$LOG_DIR/IA_BLUEPRINT.frozen.md" design/IA_BLUEPRINT.md
   fi
   if [[ "$HAS_FROZEN_MOCKUP" == true ]] && ! cmp -s design/mockup.figcraft "$LOG_DIR/mockup.frozen.figcraft" 2>/dev/null; then
     echo "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/mockup.figcraft to frozen snapshot ==="
@@ -573,6 +604,28 @@ Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if pre
 
   cp QA_REPORT.md "$LOG_DIR/QA_REPORT.iter${i}.md"
   git_checkpoint "phase-4-iter-${i}"
+
+  if [[ "$QA_OK" == true && "$VISUAL_CRITIC" == true ]]; then
+    if [[ ! -s .agent/roles/visual-critic.md ]]; then
+      echo "FATAL: Missing or empty role file for visual-critic: .agent/roles/visual-critic.md" >&2
+      exit 1
+    fi
+    if [[ -f VISUAL_AUDIT.md ]]; then
+      mv VISUAL_AUDIT.md "$LOG_DIR/VISUAL_AUDIT.before-iter${i}.md"
+    fi
+    echo "=== [PHASE 4B - Iteration $i/$MAX_RETRIES] Visual Critic -> Multimodal Studio Audit ==="
+    VC_PROMPT="$(cat .agent/roles/visual-critic.md)
+
+Read ./design/STYLE_REFERENCE.md, ./design/tokens.json, ./design/IA_BLUEPRINT.md, ./DESIGN_SPEC.md, and inspect real rendered screenshots across 1440x900, 1024x768, and 390x844 (all shipped themes). Score against the 100-point rubric (>= 88 & 0 P0 to PASS) and write a fresh ./VISUAL_AUDIT.md ending strictly with STATUS: PASS or STATUS: FAIL."
+    run_agent "$LOG_DIR/phase4b_visual_iter${i}.log" "$VC_PROMPT"
+    require_non_empty "Phase 4B Visual Critic (Iteration $i)" VISUAL_AUDIT.md
+    cp VISUAL_AUDIT.md "$LOG_DIR/VISUAL_AUDIT.iter${i}.md"
+    git_checkpoint "phase-4b-visual-iter-${i}"
+    if ! is_visual_pass; then
+      echo "=== [FAIL] Visual Critic reported STATUS: FAIL on iteration $i. Routing back to Programmer... ==="
+      QA_OK=false
+    fi
+  fi
 
   if [[ "$QA_OK" == true ]]; then
     echo "=== [SUCCESS] Passed QC, Spec Integrity, and Backlog Gate on iteration $i! ==="

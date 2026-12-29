@@ -29,6 +29,8 @@ param(
 
     [switch]$PauseAfterDesign,
 
+    [switch]$VisualCritic,
+
     [switch]$AllowIncompleteTasks,
 
     [switch]$NoGit
@@ -216,6 +218,18 @@ try {
         return ($lastLine -eq "STATUS: PASS")
     }
 
+    function Test-VisualPass {
+        if (-not (Test-Path "VISUAL_AUDIT.md") -or (Get-Item "VISUAL_AUDIT.md").Length -eq 0) {
+            return $false
+        }
+        $nonEmpty = @(Get-Content -Path "VISUAL_AUDIT.md" -Encoding UTF8 | Where-Object { $_.Trim() -ne "" })
+        if ($nonEmpty.Count -eq 0) {
+            return $false
+        }
+        $lastLine = ($nonEmpty[-1]).Trim()
+        return ($lastLine -eq "STATUS: PASS")
+    }
+
     function Test-DeployPass {
         if (-not (Test-Path "DEPLOY_REPORT.md") -or (Get-Item "DEPLOY_REPORT.md").Length -eq 0) {
             return $false
@@ -304,12 +318,22 @@ try {
             PrdHash = (Get-FileHash "PRD.md" -Algorithm SHA256).Hash
             DesignHash = (Get-FileHash "DESIGN_SPEC.md" -Algorithm SHA256).Hash
             StyleRefHash = $null
+            TokensHash = $null
+            IaHash = $null
             MockupHash = $null
             TotalCriteria = Get-TotalCriteriaCount
         }
         if (Test-Path "design/STYLE_REFERENCE.md") {
             Copy-Item -Force "design/STYLE_REFERENCE.md" "$LogDir/STYLE_REFERENCE.frozen.md"
             $snap.StyleRefHash = (Get-FileHash "design/STYLE_REFERENCE.md" -Algorithm SHA256).Hash
+        }
+        if (Test-Path "design/tokens.json") {
+            Copy-Item -Force "design/tokens.json" "$LogDir/tokens.frozen.json"
+            $snap.TokensHash = (Get-FileHash "design/tokens.json" -Algorithm SHA256).Hash
+        }
+        if (Test-Path "design/IA_BLUEPRINT.md") {
+            Copy-Item -Force "design/IA_BLUEPRINT.md" "$LogDir/IA_BLUEPRINT.frozen.md"
+            $snap.IaHash = (Get-FileHash "design/IA_BLUEPRINT.md" -Algorithm SHA256).Hash
         }
         if (Test-Path "design/mockup.figcraft") {
             Copy-Item -Force "design/mockup.figcraft" "$LogDir/mockup.frozen.figcraft"
@@ -333,6 +357,20 @@ try {
                 Write-Host "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/STYLE_REFERENCE.md to frozen snapshot ===" -ForegroundColor Yellow
                 New-Item -ItemType Directory -Force -Path "design" | Out-Null
                 Copy-Item -Force "$LogDir/STYLE_REFERENCE.frozen.md" "design/STYLE_REFERENCE.md"
+            }
+        }
+        if ($Snapshot.TokensHash -ne $null) {
+            if (-not (Test-Path "design/tokens.json") -or (Get-FileHash "design/tokens.json" -Algorithm SHA256).Hash -ne $Snapshot.TokensHash) {
+                Write-Host "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/tokens.json to frozen snapshot ===" -ForegroundColor Yellow
+                New-Item -ItemType Directory -Force -Path "design" | Out-Null
+                Copy-Item -Force "$LogDir/tokens.frozen.json" "design/tokens.json"
+            }
+        }
+        if ($Snapshot.IaHash -ne $null) {
+            if (-not (Test-Path "design/IA_BLUEPRINT.md") -or (Get-FileHash "design/IA_BLUEPRINT.md" -Algorithm SHA256).Hash -ne $Snapshot.IaHash) {
+                Write-Host "=== [SECURITY/INTEGRITY WARN] Restoring tampered design/IA_BLUEPRINT.md to frozen snapshot ===" -ForegroundColor Yellow
+                New-Item -ItemType Directory -Force -Path "design" | Out-Null
+                Copy-Item -Force "$LogDir/IA_BLUEPRINT.frozen.md" "design/IA_BLUEPRINT.md"
             }
         }
         if ($Snapshot.MockupHash -ne $null) {
@@ -524,6 +562,27 @@ try {
 
         Copy-Item -Force "QA_REPORT.md" "$LogDir/QA_REPORT.iter$i.md"
         Invoke-GitCheckpoint -Message "phase-4-iter-$i"
+
+        if ($qaOk -and $VisualCritic) {
+            $vcFile = ".agent/roles/visual-critic.md"
+            if (-not (Test-Path $vcFile) -or (Get-Item $vcFile).Length -eq 0) {
+                throw "FATAL: Missing or empty role file for visual-critic: $vcFile"
+            }
+            if (Test-Path "VISUAL_AUDIT.md") {
+                Move-Item -Force "VISUAL_AUDIT.md" "$LogDir/VISUAL_AUDIT.before-iter$i.md"
+            }
+            Write-Host "=== [PHASE 4B - Iteration $i/$MaxRetries] Visual Critic -> Multimodal Studio Audit ===" -ForegroundColor Cyan
+            $vcRole = Get-Content -Raw -Encoding UTF8 $vcFile
+            $vcPrompt = "$vcRole`n`nRead ./design/STYLE_REFERENCE.md, ./design/tokens.json, ./design/IA_BLUEPRINT.md, ./DESIGN_SPEC.md, and inspect real rendered screenshots across 1440x900, 1024x768, and 390x844 (all shipped themes). Score against the 100-point rubric (>= 88 & 0 P0 to PASS) and write a fresh ./VISUAL_AUDIT.md ending strictly with STATUS: PASS or STATUS: FAIL."
+            Invoke-AgentStep -LogFile "$LogDir/phase4b_visual_iter$i.log" -PromptText $vcPrompt
+            Assert-NonEmptyArtifacts -PhaseName "Phase 4B Visual Critic (Iteration $i)" -Paths @("VISUAL_AUDIT.md")
+            Copy-Item -Force "VISUAL_AUDIT.md" "$LogDir/VISUAL_AUDIT.iter$i.md"
+            Invoke-GitCheckpoint -Message "phase-4b-visual-iter-$i"
+            if (-not (Test-VisualPass)) {
+                Write-Host "=== [FAIL] Visual Critic reported STATUS: FAIL on iteration $i. Routing back to Programmer... ===" -ForegroundColor Yellow
+                $qaOk = $false
+            }
+        }
 
         if ($qaOk) {
             Write-Host "=== [SUCCESS] Passed QC, Spec Integrity, and Backlog Gate on iteration $i! ===" -ForegroundColor Green

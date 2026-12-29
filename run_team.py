@@ -25,6 +25,7 @@ ROLE_FILES = {
     "qc": Path(".agent/roles/qc.md"),
 }
 DEPLOYER_ROLE_FILE = Path(".agent/roles/deployer.md")
+VISUAL_CRITIC_ROLE_FILE = Path(".agent/roles/visual-critic.md")
 
 DEFAULT_GITIGNORE_ENTRIES = [
     ".agent/logs/",
@@ -106,6 +107,10 @@ class SpecSnapshot:
     mockup_sha256: str | None = None
     style_ref_bytes: bytes | None = None
     style_ref_sha256: str | None = None
+    tokens_bytes: bytes | None = None
+    tokens_sha256: str | None = None
+    ia_bytes: bytes | None = None
+    ia_sha256: str | None = None
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -156,6 +161,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["phase1", "phase2", "phase3", "phase4", "phase5"],
         default="phase1",
         help="Resume execution from a specific phase (default: phase1).",
+    )
+    parser.add_argument(
+        "--visual-critic",
+        action="store_true",
+        help="Run Phase 4B Visual Design Critic audit (1440/1024/390px) after QA PASS before concluding or deploying.",
     )
     parser.add_argument(
         "--deploy-vercel",
@@ -403,6 +413,8 @@ def capture_spec_snapshot(
     tasks_path: Path = Path("TASKS.md"),
     mockup_path: Path = Path("design/mockup.figcraft"),
     style_ref_path: Path = Path("design/STYLE_REFERENCE.md"),
+    tokens_path: Path = Path("design/tokens.json"),
+    ia_path: Path = Path("design/IA_BLUEPRINT.md"),
 ) -> SpecSnapshot:
     """Capture cryptographic hashes of specs and frozen acceptance criteria before Phase 3."""
     prd_bytes = prd_path.read_bytes()
@@ -426,6 +438,18 @@ def capture_spec_snapshot(
         style_ref_bytes = style_ref_path.read_bytes()
         style_ref_sha = hashlib.sha256(style_ref_bytes).hexdigest()
 
+    tokens_bytes: bytes | None = None
+    tokens_sha: str | None = None
+    if tokens_path.is_file():
+        tokens_bytes = tokens_path.read_bytes()
+        tokens_sha = hashlib.sha256(tokens_bytes).hexdigest()
+
+    ia_bytes: bytes | None = None
+    ia_sha: str | None = None
+    if ia_path.is_file():
+        ia_bytes = ia_path.read_bytes()
+        ia_sha = hashlib.sha256(ia_bytes).hexdigest()
+
     criteria = tuple(extract_all_criteria(tasks_path))
     return SpecSnapshot(
         prd_bytes=prd_bytes,
@@ -437,6 +461,10 @@ def capture_spec_snapshot(
         mockup_sha256=mockup_sha,
         style_ref_bytes=style_ref_bytes,
         style_ref_sha256=style_ref_sha,
+        tokens_bytes=tokens_bytes,
+        tokens_sha256=tokens_sha,
+        ia_bytes=ia_bytes,
+        ia_sha256=ia_sha,
     )
 
 
@@ -447,6 +475,8 @@ def enforce_spec_integrity(
     tasks_path: Path = Path("TASKS.md"),
     mockup_path: Path = Path("design/mockup.figcraft"),
     style_ref_path: Path = Path("design/STYLE_REFERENCE.md"),
+    tokens_path: Path = Path("design/tokens.json"),
+    ia_path: Path = Path("design/IA_BLUEPRINT.md"),
 ) -> list[str]:
     """Restore tampered specs and re-insert any deleted acceptance criteria as unchecked."""
     warnings: list[str] = []
@@ -475,6 +505,20 @@ def enforce_spec_integrity(
             mockup_path.parent.mkdir(parents=True, exist_ok=True)
             mockup_path.write_bytes(snapshot.mockup_bytes)
             warnings.append("Restored tampered design/mockup.figcraft to frozen Phase-2 snapshot.")
+
+    if snapshot.tokens_bytes is not None and snapshot.tokens_sha256 is not None:
+        current_tokens_sha = hashlib.sha256(tokens_path.read_bytes()).hexdigest() if tokens_path.is_file() else ""
+        if current_tokens_sha != snapshot.tokens_sha256:
+            tokens_path.parent.mkdir(parents=True, exist_ok=True)
+            tokens_path.write_bytes(snapshot.tokens_bytes)
+            warnings.append("Restored tampered design/tokens.json to frozen Phase-2 snapshot.")
+
+    if snapshot.ia_bytes is not None and snapshot.ia_sha256 is not None:
+        current_ia_sha = hashlib.sha256(ia_path.read_bytes()).hexdigest() if ia_path.is_file() else ""
+        if current_ia_sha != snapshot.ia_sha256:
+            ia_path.parent.mkdir(parents=True, exist_ok=True)
+            ia_path.write_bytes(snapshot.ia_bytes)
+            warnings.append("Restored tampered design/IA_BLUEPRINT.md to frozen Phase-2 snapshot.")
 
     if snapshot.tasks_criteria:
         current_set = set(extract_all_criteria(tasks_path))
@@ -563,27 +607,56 @@ def find_reference_image(design_dir: Path = Path("design")) -> Path | None:
     return None
 
 
+def extract_visual_defects(visual_path: Path) -> list[str]:
+    """Extract P0/P1 visual critic defect entries from VISUAL_AUDIT.md for focused retry prompts."""
+    if not visual_path.is_file():
+        return []
+    lines = visual_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    defects: list[str] = []
+    in_vbug = False
+    for line in lines:
+        stripped = line.strip()
+        if re.match(r"^###\s+VBUG-\d+", stripped):
+            in_vbug = True
+            defects.append(stripped)
+        elif in_vbug:
+            if stripped.startswith("## ") or stripped.startswith("STATUS:"):
+                in_vbug = False
+            elif stripped:
+                defects.append(f"  {stripped}")
+        elif re.search(r"\b(P0|P1)\b", stripped) and not stripped.startswith("*") and not stripped.startswith("|"):
+            defects.append(stripped)
+    return defects[:40]
+
+
 def build_programmer_prompt(
     role_text: str,
     iteration: int,
     tasks_path: Path = Path("TASKS.md"),
     qa_path: Path = Path("QA_REPORT.md"),
+    visual_path: Path = Path("VISUAL_AUDIT.md"),
 ) -> str:
     base = (
         f"{role_text}\n\n"
-        "Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/STYLE_REFERENCE.md (if present), "
+        "Read ./PRD.md, ./TASKS.md, ./DESIGN_SPEC.md, ./design/IA_BLUEPRINT.md (if present), "
+        "./design/STYLE_REFERENCE.md (if present), ./design/tokens.json (if present), "
         "./design/mockup.figcraft / ./design/mockup-preview.png (if present), "
-        "and ./QA_REPORT.md (if present). "
-        "Implement pending tasks or fix logged bugs, match the style tokens and FigCraft mockup faithfully "
-        "without modifying them, update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
+        "./QA_REPORT.md (if present), and ./VISUAL_AUDIT.md (if present). "
+        "Follow 2-Pass Vertical Slice, bind styling to ./design/tokens.json, "
+        "match the style tokens and IA blueprint faithfully without modifying frozen specs, "
+        "update verified checkboxes in ./TASKS.md, and verify build/typecheck in terminal."
     )
-    if iteration <= 1 and not qa_path.is_file():
+    if iteration <= 1 and not qa_path.is_file() and not visual_path.is_file():
         return base
 
     context_sections: list[str] = []
     defects = extract_qa_defects(qa_path)
     if defects:
         context_sections.append("ACTIVE QA DEFECTS TO FIX FIRST:\n" + "\n".join(defects))
+
+    visual_defects = extract_visual_defects(visual_path)
+    if visual_defects:
+        context_sections.append("ACTIVE VISUAL CRITIC DEFECTS TO FIX FIRST:\n" + "\n".join(visual_defects))
 
     unchecked = extract_unchecked_tasks(tasks_path)
     if unchecked:
@@ -743,6 +816,15 @@ def is_qa_pass(qa_path: Path) -> bool:
     return lines[-1] == "STATUS: PASS"
 
 
+def is_visual_pass(visual_path: Path = Path("VISUAL_AUDIT.md")) -> bool:
+    if not visual_path.is_file() or visual_path.stat().st_size == 0:
+        return False
+    lines = [ln.strip() for ln in visual_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        return False
+    return lines[-1] == "STATUS: PASS"
+
+
 def is_deploy_pass(deploy_path: Path = Path("DEPLOY_REPORT.md")) -> bool:
     if not deploy_path.is_file() or deploy_path.stat().st_size == 0:
         return False
@@ -864,9 +946,12 @@ def print_summary(passed: bool, iterations_run: int) -> None:
         print(f"  - {artifact}: {status}")
     for optional_artifact in (
         "BRAINSTORM_SUMMARY.md",
+        "design/IA_BLUEPRINT.md",
         "design/STYLE_REFERENCE.md",
+        "design/tokens.json",
         "design/mockup.figcraft",
         "design/mockup-preview.png",
+        "VISUAL_AUDIT.md",
         "DEPLOY_REPORT.md",
     ):
         p = Path(optional_artifact)
@@ -977,6 +1062,7 @@ def execute_pipeline(args: argparse.Namespace) -> int:
     tasks_path = Path("TASKS.md")
     design_path = Path("DESIGN_SPEC.md")
     qa_path = Path("QA_REPORT.md")
+    visual_path = Path("VISUAL_AUDIT.md")
     spec_snapshot = capture_spec_snapshot(prd_path, design_path, tasks_path)
     iterations_run = 0
 
@@ -991,6 +1077,7 @@ def execute_pipeline(args: argparse.Namespace) -> int:
                 iteration=i,
                 tasks_path=tasks_path,
                 qa_path=qa_path,
+                visual_path=visual_path,
             )
             run_agent(
                 args.agent,
@@ -1044,6 +1131,42 @@ def execute_pipeline(args: argparse.Namespace) -> int:
 
         shutil.copy2(qa_path, LOG_DIR / f"QA_REPORT.iter{i}.md")
         git_checkpoint(f"phase-4-iter-{i}", enable_git)
+
+        if qa_ok and getattr(args, "visual_critic", False):
+            if not VISUAL_CRITIC_ROLE_FILE.is_file() or VISUAL_CRITIC_ROLE_FILE.stat().st_size == 0:
+                raise SystemExit(
+                    f"FATAL: Missing or empty role file for 'visual-critic': {VISUAL_CRITIC_ROLE_FILE}"
+                )
+            if visual_path.exists():
+                shutil.move(str(visual_path), str(LOG_DIR / f"VISUAL_AUDIT.before-iter{i}.md"))
+            print(f"=== [PHASE 4B - Iteration {i}/{args.max_retries}] Visual Critic -> Multimodal Studio Audit ===")
+            visual_prompt = (
+                f"{VISUAL_CRITIC_ROLE_FILE.read_text(encoding='utf-8')}\n\n"
+                "Read ./design/STYLE_REFERENCE.md, ./design/tokens.json, ./design/IA_BLUEPRINT.md, "
+                "./DESIGN_SPEC.md, and inspect real rendered screenshots across 1440x900, 1024x768, and 390x844 "
+                "(all shipped themes). Score against the 100-point rubric (>= 88 & 0 P0 to PASS) and write a fresh "
+                "./VISUAL_AUDIT.md ending strictly with STATUS: PASS or STATUS: FAIL."
+            )
+            run_agent(
+                args.agent,
+                resolved_exec,
+                visual_prompt,
+                LOG_DIR / f"phase4b_visual_iter{i}.log",
+                args.timeout,
+                f"Phase 4B Visual Critic (Iteration {i})",
+                args.prompt_mode,
+                args.agent_args,
+                args.strict_sandbox,
+            )
+            validate_artifact(visual_path, f"Phase 4B Visual Critic (Iteration {i})", r"^STATUS:\s*(PASS|FAIL)\s*$")
+            shutil.copy2(visual_path, LOG_DIR / f"VISUAL_AUDIT.iter{i}.md")
+            git_checkpoint(f"phase-4b-visual-iter-{i}", enable_git)
+            if not is_visual_pass(visual_path):
+                print(
+                    f"=== [FAIL] Visual Critic reported STATUS: FAIL on iteration {i}. "
+                    "Routing back to Programmer... ==="
+                )
+                qa_ok = False
 
         if qa_ok:
             print(f"=== [SUCCESS] Passed QC, Spec Integrity, and Backlog Gate on iteration {i}! ===")

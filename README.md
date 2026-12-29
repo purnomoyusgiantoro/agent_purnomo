@@ -17,9 +17,10 @@ agent_purnomo/
 │   │   └── universal-style-clone.md # Prompt universal ekstraksi DNA visual dari Image Referensi #1
 │   ├── roles/
 │   │   ├── pm.md            # Senior Technical PM -> PRD.md & TASKS.md (dengan template skema)
-│   │   ├── uiux.md          # Principal UI/UX Designer -> FigCraft mockup & DESIGN_SPEC.md
-│   │   ├── programmer.md    # Senior Fullstack Engineer -> Kode, build, update [x] TASKS.md
-│   │   ├── qc.md            # Lead QA Auditor -> Automated tests, safe cleanup, QA_REPORT.md
+│   │   ├── uiux.md          # Principal UI/UX Designer -> IA_BLUEPRINT, tokens.json, FigCraft & DESIGN_SPEC.md
+│   │   ├── programmer.md    # Senior Fullstack Engineer -> 2-Pass Vertical Slice, build, update [x] TASKS.md
+│   │   ├── qc.md            # Lead QA Auditor -> Automated tests, A11y/token/pre-deploy checks, QA_REPORT.md
+│   │   ├── visual-critic.md # Principal Visual Critic -> Multimodal 1440/1024/390px audit -> VISUAL_AUDIT.md
 │   │   └── deployer.md      # Release Engineer -> Gate Deploy Vercel via MCP vercel -> DEPLOY_REPORT.md
 │   ├── workflows/
 │   │   └── dev-team.md      # Slash-command orchestrator (/dev-team) alur 6 tahap dengan isolasi sub-agent
@@ -39,11 +40,11 @@ agent_purnomo/
 
 ### Alur 6 Tahap (`/agent-purnomo` / `/dev-team`)
 0. **Stage 0 — Deep Brainstorming (`brainstorming` skill):** Langsung aktif tanpa basa-basi pembuka. Agen wajib bertanya terus-menerus hingga yakin 100% pada 6 dimensi (tujuan, alur/fitur/out-of-scope, data/auth, edge case, platform/stack, definisi selesai) lalu menulis `./BRAINSTORM_SUMMARY.md` setelah user ACC.
-1. **Stage 1 — Image Referensi Pertama & Universal Style-Clone:** Minta **Image Referensi #1** (atau opsi **Skip / tanpa referensi**). Jika ada, jalankan `.agent/prompts/universal-style-clone.md` untuk mengekstrak *style DNA* ke `./design/STYLE_REFERENCE.md`.
+1. **Stage 1 — Style Reference DNA & Computable Tokens (STYLE ONLY):** Ekstrak **gaya visual saja** (palet, material, pencahayaan, tipografi, radius, art direction — **bukan** layout/grid referensi) ke `./design/STYLE_REFERENCE.md` + `./design/tokens.json` (mendukung single ref, multi-ref synthesis, dan multi-theme).
 2. **Stage 2 — Phase 1 (`pm.md`):** Menghasilkan `./PRD.md` dan `./TASKS.md` berdasarkan `./BRAINSTORM_SUMMARY.md`.
-3. **Stage 3 — Phase 2 (`uiux.md`) + Gate ACC User:** Membangun mockup *high-fidelity* di **FigCraft** (`./design/mockup.figcraft` + `./design/mockup-preview.png`) dan `./DESIGN_SPEC.md` sesuai style reference. Pipeline **berhenti meminta ACC** (dan mendukung loop revisi desain) sebelum coding dimulai.
-4. **Stage 4 — Phase 3 & 4 (`programmer.md` ↔ `qc.md`):** Eksekusi implementasi & pengujian otomatis hingga lolos `STATUS: PASS` dan nol item `- [ ]` tersisa (maks 3 iterasi).
-5. **Stage 5 — Phase 5 (`deployer.md`) + Gate Deploy Vercel:** Hanya berjalan setelah `QA_REPORT.md` lolos `STATUS: PASS` dan pengguna menyetujui deploy melalui Gate Konfirmasi (`Preview`, `Production`, atau `Skip`). Deploy dilakukan melalui MCP `vercel` dan menghasilkan `./DEPLOY_REPORT.md` (`STATUS: DEPLOYED` / `STATUS: FAILED`).
+3. **Stage 3 — Phase 2 (`uiux.md`) + Gate ACC User:** Menyusun `./design/IA_BLUEPRINT.md` organik murni dari PRD, menetapkan *Bespoke Visual Asset Plan*, membangun mockup *high-fidelity* di **FigCraft** (`./design/mockup.figcraft` + `./design/mockup-preview.png`) dan `./DESIGN_SPEC.md`. Pipeline **berhenti meminta ACC** sebelum coding dimulai.
+4. **Stage 4 — Phase 3, 4A & 4B (`programmer.md` ↔ `qc.md` ↔ `visual-critic.md`):** *2-Pass Vertical Slice* (tokens + Hero dulu), pengujian otomatis + A11y/token/anti-slop (`QA_REPORT.md`), dan audit multimodal screenshot `1440×900` / `1024×768` / `390×844` (`VISUAL_AUDIT.md`, wajib skor ≥ 88/100 & 0 P0).
+5. **Stage 5 — Phase 5 (`deployer.md`) + Gate Deploy Vercel:** Hanya berjalan setelah QA & Visual Critic lolos `STATUS: PASS` dan pengguna menyetujui deploy melalui Gate Konfirmasi (`Preview`, `Production`, atau `Skip`). Deploy dilakukan melalui MCP `vercel` dan menghasilkan `./DEPLOY_REPORT.md` (`STATUS: DEPLOYED` / `STATUS: FAILED`).
 
 ### Kontrak Keamanan & Integritas
 1. **Cryptographic Spec-Freeze & Anti-Tamper Guard**: Setelah Phase 2, `PRD.md`, `DESIGN_SPEC.md`, `design/STYLE_REFERENCE.md`, `design/mockup.figcraft`, dan daftar kriteria di `TASKS.md` dikunci. Jika Programmer memodifikasi spesifikasi atau menghapus checkbox `- [ ]` pada Phase 3, runner otomatis memulihkannya.
@@ -107,6 +108,7 @@ chmod +x run-team.sh
 | `--brainstorm-file <file>` | `-BrainstormFile <file>` | `""` | Path ke `BRAINSTORM_SUMMARY.md` hasil Stage 0 |
 | `--style-ref <file>` | `-StyleRef <file>` | `""` | Path ke image referensi pertama atau `.md` style spec |
 | `--pause-after-design` | `-PauseAfterDesign` | `false` | Berhenti setelah Phase 2 untuk ACC desain FigCraft sebelum coding |
+| `--visual-critic` | `-VisualCritic` | `false` | Jalankan Phase 4B Visual Critic (`1440/1024/390px`, skor ≥ 88/100) pasca QA PASS |
 | `--allow-incomplete-tasks` | `-AllowIncompleteTasks` | `false` | Izinkan `STATUS: PASS` walau masih ada `- [ ]` di `TASKS.md` |
 | `--no-git` | `-NoGit` | `false` | Nonaktifkan auto-init & checkpoint commit Git |
 
