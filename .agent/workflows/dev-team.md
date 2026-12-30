@@ -36,7 +36,7 @@ You are an Autonomous Multi-Agent Engineering Orchestrator managing a determinis
 3. **Stage 3 — Phase 2: UI/UX Designer & FigCraft Mockup (`.agent/roles/uiux.md`) + User Approval Gate**
    - Delegate `.agent/roles/uiux.md` reading `./PRD.md`, `./TASKS.md`, `./BRAINSTORM_SUMMARY.md`, `./design/STYLE_REFERENCE.md` / `./design/tokens.json` (when present), and any reference image under `./design/reference-image.*` to:
      - Design organic `./design/IA_BLUEPRINT.md` purely from `./PRD.md` (zero layout cloning from references).
-     - Define the **Bespoke Visual Asset & Art Direction Plan** (no clashing raw screenshots).
+     - Define the **Bespoke Visual Asset & Art Direction Plan (100% FigCraft MCP — NO Nano Banana / `image-generator`)** and export bespoke artwork into `./public/images/` via `codemode.export_`.
      - Build the visual UI mockup in **FigCraft** (`./design/mockup.figcraft` + `./design/mockup-preview.png` via `figcraft` Code Mode MCP or `figcraft-cli`, skipped only for pure non-UI backend/CLI projects) and emit `./DESIGN_SPEC.md` + `./design/tokens.json`.
    - **User Approval & Revision Loop Gate:** Present `./design/mockup-preview.png`, `design.audit` score, Asset Art Direction plan, and `./DESIGN_SPEC.md` summary to the user. Wait for explicit **ACC** before coding; if revisions are requested, re-run `.agent/roles/uiux.md` with the user's feedback until approved.
    - **Spec-Freeze:** Freeze `./PRD.md`, `./DESIGN_SPEC.md`, `./design/IA_BLUEPRINT.md`, `./design/STYLE_REFERENCE.md`, `./design/tokens.json` (when present), `./design/mockup.figcraft` (when present), and all criteria in `./TASKS.md`.

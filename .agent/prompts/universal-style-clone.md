@@ -11,8 +11,9 @@ Analisis gambar referensi yang diberikan pengguna dan ekstrak **gaya visual (Sty
    - **Single Reference:** 1 gambar menjadi sumber Style DNA tunggal (`./design/tokens.json`).
    - **Multi-Reference Role Split:** Jika pengguna memberi beberapa gambar untuk 1 desain, tetapkan peran masing-masing secara eksplisit (misal: `Ref #1` = Material & Lighting, `Ref #2` = Typography, `Ref #3` = Surface/Glass Effect) — jangan mencampur layout-nya.
    - **Multi-Theme Variants:** Jika pengguna meminta tema terpisah per gambar referensi, buat 1 file token komputabel per tema (`./design/tokens.<theme>.json`) + 1 file utama `./design/tokens.json`.
-3. **Art Direction Aset Visual (Anti-Screenshot Jomplang):**
-   - Catat aturan pencahayaan, temperatur warna, dan gaya gambar/3D/ilustrasi agar setiap aset visual hero pada produk akhir menyatu dengan palet & mood tema.
+3. **Art Direction Aset Visual (Anti-Screenshot Jomplang & 100% FigCraft MCP):**
+   - Catat aturan pencahayaan, temperatur warna, dan gaya vektor/ilustrasi/geometri agar setiap aset visual hero pada produk akhir menyatu dengan palet & mood tema.
+   - Seluruh aset visual kustom **WAJIB dirancang & diekspor langsung dari FigCraft MCP (`codemode.export_`)** — **dilarang menggunakan Nano Banana / `image-generator`**.
    - **Dilarang** menempelkan screenshot mentah yang warna/temanya bertabrakan (misal: kotak screenshot gelap kontras tinggi di atas kanvas terang atmosferik).
 4. **Dual Output Contract (Prosa + Token Komputabel):**
    - Wajib menghasilkan **DUA** artefak sekaligus:
@@ -61,7 +62,7 @@ Analisis gambar referensi yang diberikan pengguna dan ekstrak **gaya visual (Sty
 ## 5. Asset & Photography Art Direction
 - **Arah Cahaya & Mood Aset Hero:** ...
 - **Color Grading / Backdrop Aset:** ...
-- **Aturan Keselarasan:** *Generate/grade aset hero khusus untuk domain produk agar menyatu dengan kanvas; larang menempel screenshot mentah yang bertabrakan tema.*
+- **Aturan Keselarasan:** *Rancang & ekspor aset hero khusus untuk domain produk langsung dari FigCraft MCP (`codemode.export_`) agar menyatu dengan kanvas; dilarang menggunakan Nano Banana / `image-generator` maupun menempel screenshot mentah yang bertabrakan tema.*
 
 ## 6. Anti-Layout-Clone Guardrails
 ### Do (3 ciri STYLE yang wajib dipertahankan)
